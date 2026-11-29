@@ -403,8 +403,10 @@ end
     # --------------------------------------------------------------------------
     # 5c. Pack Drainage
     # --------------------------------------------------------------------------
-    swe_surf_m = min(current_swe / 1.0f3, MAX_SURFACE_SWE_MM / 1.0f3)
-    swe_pack_m = max(current_swe / 1.0f3 - MAX_SURFACE_SWE_MM / 1.0f3, 0.0f0)
+    # The ice left after melting holds the liquid water, so a melted-out pack drains fully
+    ice_left = max(swe_ice - phase_melt, 0.0f0)
+    swe_surf_m = min(ice_left / 1.0f3, MAX_SURFACE_SWE_MM / 1.0f3)
+    swe_pack_m = max(ice_left / 1.0f3 - MAX_SURFACE_SWE_MM / 1.0f3, 0.0f0)
 
     LIQUID_WATER_CAPACITY = 0.03f0
 
@@ -478,7 +480,6 @@ end
     current_swe = ifelse(above_trace, current_swe, 0.0f0)
     c_surf_water = ifelse(above_trace, c_surf_water, 0.0f0)
     c_pack_water = ifelse(above_trace, c_pack_water, 0.0f0)
-    melt = ifelse(above_trace, melt, 0.0f0)
 
     current_cc = ifelse(above_trace, current_cc, 0.0f0)
     current_pcc = ifelse(above_trace, current_pcc, 0.0f0)
