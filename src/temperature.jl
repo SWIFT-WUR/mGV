@@ -119,8 +119,8 @@ The soil gets the area-mean temperature of the snow-free and the snow-covered gr
     term5 = air_storage * (tsurf_val[I] + T_FREEZE)
 
     # --- Energy Balance (RHS) ---
-    # Using EMISSIVITY and swdown/lwdown directly
-    RHS_const = (1.0f0 - albedo[I]) * swdown[I] + EMISSIVITY * lwdown[I] + air_cond * Ta_K + term5 +
+    # The ground absorbs all incoming longwave radiation
+    RHS_const = (1.0f0 - albedo[I]) * swdown[I] + lwdown[I] + air_cond * Ta_K + term5 +
         (snowfree_offset + snowfree_slope * T_FREEZE)  # offset for a temperature in K
     LHS_coeff = snowfree_slope + air_cond + air_storage
     # Evaporation paid for by this surface; the snow's own heat balance pays for its sublimation
