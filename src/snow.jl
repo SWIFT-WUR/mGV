@@ -377,8 +377,8 @@ end
     # --------------------------------------------------------------------------
     phase_melt = ifelse(has_swe & (melt_energy_at_zero > 0.0f0), melt_J / (LATICE * RHOFW) * 1.0f3, 0.0f0)
 
-    # Clamp phase melt to available solid ice
-    swe_ice = max(current_swe - c_surf_water - c_pack_water, 0.0f0)
+    # Clamp phase melt to available solid ice; rain on the pack is liquid, added below
+    swe_ice = max(current_swe - p_rain_snowpack - c_surf_water - c_pack_water, 0.0f0)
     phase_melt = min(phase_melt, swe_ice)
 
     # Refreeze liquid if cold content wasn't fully satisfied
