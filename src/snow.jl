@@ -1,4 +1,4 @@
-using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, VCPICE_WQ, LATICE, RHOFW, DENSITY
+using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW, DENSITY
 struct SnowVariables{T <: AbstractVector, I <: AbstractVector, V <: AbstractVector}
     # Per tile (see `Tiles`)
     snow_water_equivalent::T
@@ -401,9 +401,7 @@ end
     swe_surf_m = min(current_swe / 1.0f3, MAX_SURFACE_SWE_MM / 1.0f3)
     swe_pack_m = max(current_swe / 1.0f3 - MAX_SURFACE_SWE_MM / 1.0f3, 0.0f0)
 
-    LIQUID_WATER_CAPACITY = 0.03f0
-
-    max_liq_surf = LIQUID_WATER_CAPACITY * (swe_surf_m * 1.0f3)
+    max_liq_surf = LIQUID_WATER_CAP * (swe_surf_m * 1.0f3)
     surf_drain = max(c_surf_water - max_liq_surf, 0.0f0)
     c_surf_water -= surf_drain
 
@@ -416,7 +414,7 @@ end
     current_pcc = min(current_pcc + refreeze_pack2_val * (LATICE * RHOFW) / 1.0f3, 0.0f0)
 
     # Pack layer outflow (Melt Runoff)
-    max_liq_pack = LIQUID_WATER_CAPACITY * (swe_pack_m * 1.0f3)
+    max_liq_pack = LIQUID_WATER_CAP * (swe_pack_m * 1.0f3)
     pack_drain = max(c_pack_water - max_liq_pack, 0.0f0)
     c_pack_water -= pack_drain
 
