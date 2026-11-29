@@ -169,6 +169,7 @@ function Model(config_file::AbstractString; backend = "auto")
         @views soil_variables.temperature[:, layer] .=
             grid_parameters.average_temperature
     end
+    soil_variables.node_temperature .= grid_parameters.average_temperature
 
     writer = isempty(selected_outputs) ? nothing :
         start_io_service(config, grid_parameters, domain, year(clock.time), clock.dt, selected_outputs)
@@ -230,13 +231,15 @@ end
 
     update_soil_conductivity!(model)
     update_soil_volumetric_heat_capacity!(model)
-    estimate_soil_layer_temperature!(model)
 
     if model.clock.iteration == 0
         update_surface_temperature!(model)
         update_aerodynamic_resistance!(model)
+        # The first solve also updated the soil temperatures; set them back
+        model.soil_variables.node_temperature .= model.grid_parameters.average_temperature
     end
     update_surface_temperature!(model)
+    estimate_soil_layer_temperature!(model)
 
     update_net_radiation_post_closure!(model)
 

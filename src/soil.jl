@@ -392,34 +392,29 @@ function update_soil_volumetric_heat_capacity!(model)
 end
 
 
+"""
+Soil layer temperatures from the two soil temperatures (ground surface and bottom of layer 1). Layer 1
+gets their mean. Below it the temperature decays to the deep temperature (`average_temperature`) over
+the damping depth (`column_depth`); layers 2 and 3 get the mean of that curve over their depth.
+"""
 function estimate_soil_layer_temperature!(model)
-    (; temperature) = model.soil_variables
+    (; temperature, node_temperature) = model.soil_variables
     (; depth, column_depth) = model.soil_parameters
     (; average_temperature) = model.grid_parameters
-    (; surface_temperature) = model.surface_energy_variables
 
-    # Define views for clarity
     T_L1 = @view temperature[:, 1]
     T_L2 = @view temperature[:, 2]
     T_L3 = @view temperature[:, 3]
 
+    T_ground = @view node_temperature[:, 1]
+    T_lower = @view node_temperature[:, 2]
+
     D_L2 = @view depth[:, 2]
     D_L3 = @view depth[:, 3]
 
-    # --- 1. Update Layer 3 ---
-    # Must be done FIRST because it depends on the OLD values of L1 and L2
-    # We inline the calculation of top_avg = (L1 + L2) * 0.5
-    # Layer 3 relaxes toward the annual-mean/deep soil temperature (average_temperature),
-    # not today's air temperature -- the deep soil boundary condition is ~constant.
-    @. T_L3 = average_temperature - (column_depth / D_L3) * (((T_L1 + T_L2) * 0.5f0) - average_temperature) * (exp(-(D_L2 + D_L3) / column_depth) - exp(-D_L2 / column_depth))
-
-    # --- 2. Update Layer 1 ---
-    # We inline top_avg again
-    @. T_L1 = 0.5f0 * (surface_temperature + ((T_L1 + T_L2) * 0.5f0))
-
-    # --- 3. Update Layer 2 ---
-    # L2 is modeled identically to L1, so we just copy the new L1 values
-    @. T_L2 = T_L1
+    @. T_L1 = 0.5f0 * (T_ground + T_lower)
+    @. T_L2 = average_temperature - (column_depth / D_L2) * (T_lower - average_temperature) * (exp(-D_L2 / column_depth) - 1.0f0)
+    @. T_L3 = average_temperature - (column_depth / D_L3) * (T_lower - average_temperature) * (exp(-(D_L2 + D_L3) / column_depth) - exp(-D_L2 / column_depth))
 
     return nothing
 end
