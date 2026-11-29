@@ -228,5 +228,7 @@ function read_parameters(config::Cfg, domain::Domain)
         readcells(ds_params, config.input.names.baseflow_curve_exp, 0.0)
     )
     close_param_source(ds_params)
+    # expt = 3 + 2/lambda with lambda > 0 (Brooks-Corey), so it should be above 3
+    all(>(3), soil_params.campbell_n) || error("Soil exponent `$(config.input.names.campbell_n)` must be above 3 in every grid cell and soil layer")
     return grid_params, veg_params, soil_params, monthly_veg_params, tiles
 end
