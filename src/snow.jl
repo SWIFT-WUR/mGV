@@ -1,6 +1,8 @@
-using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW, DENSITY,
+using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW,
     K_L, EMISSIVITY, T_FREEZE, DAY_SEC, MIN_RAIN_TEMP, MAX_SNOW_TEMP,
-    WIND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO
+    WIND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO, G, RHO_W, MM_IN_M, NEW_SNOW_DENSITY, MAX_NEW_SNOW_DENSITY,
+    MM_PER_INCH, IN_PER_M, COMPACTION_DEPTH, COMPACTION_EXP, MAX_DAILY_COMPACTION,
+    SNOW_VISCOSITY, SNOW_VISCOSITY_TEMP, SNOW_VISCOSITY_DENSITY
 struct SnowVariables{T <: AbstractVector, I <: AbstractVector, V <: AbstractVector}
     # Per tile (see `Tiles`)
     snow_water_equivalent::T
@@ -173,6 +175,34 @@ water, the water left and the cold content left, which is exactly 0 once it is u
     frozen = min(need, water)
     cc_left = ifelse(need <= water, 0.0f0, min(cc + frozen * J_PER_MM, 0.0f0))
     return frozen, water - frozen, cc_left
+end
+
+"""
+Snow density (kg/m³) after one day of compaction (Bras, 1990). `depth` (m) and `swe` (mm) are from
+the start of the day, `new_snow` (mm) fell today; `tair` and `tsnow` are air and snow temperature (°C).
+"""
+@inline function snow_density(depth, swe, new_snow, tair, tsnow)
+    # New snow density (Bras eq. 6.2, air temperature in °F)
+    tair_fahrenheit = tair * 1.8f0 + 32.0f0
+    rho_new = ifelse(tair_fahrenheit > 0.0f0, NEW_SNOW_DENSITY + 1.0f3 * (tair_fahrenheit / 100.0f0)^2, NEW_SNOW_DENSITY)
+    rho_new = min(rho_new, MAX_NEW_SNOW_DENSITY)
+
+    # The new snow compacts the old pack (Bras p. 257, in inches) or starts a new one
+    swe_m = swe / MM_IN_M  # snow water equivalent in m of water
+    if new_snow > 0.0f0 && depth > 0.0f0
+        d_in = depth * IN_PER_M
+        compaction = (new_snow / MM_PER_INCH) * d_in / (swe_m * IN_PER_M) * (d_in / COMPACTION_DEPTH)^COMPACTION_EXP / IN_PER_M
+        depth = depth - min(compaction, MAX_DAILY_COMPACTION * depth) + new_snow / rho_new
+    elseif new_snow > 0.0f0
+        depth = (swe_m + new_snow / MM_IN_M) / rho_new * RHO_W
+    end
+    swe_m += new_snow / MM_IN_M
+    rho = RHO_W * swe_m / depth
+
+    # Settling under the weight of half the pack, faster in warm snow (SNTHRM89)
+    viscosity = SNOW_VISCOSITY * exp(-SNOW_VISCOSITY_TEMP * tsnow + SNOW_VISCOSITY_DENSITY * rho)
+    settling = min(0.5f0 * G * RHO_W * swe_m / viscosity * depth * DAY_SEC, MAX_DAILY_COMPACTION * depth)
+    return RHO_W * swe_m / (depth - settling)
 end
 
 """Share of the precipitation that falls as rain: none below `MIN_RAIN_TEMP`, all above `MAX_SNOW_TEMP`."""
@@ -591,8 +621,6 @@ end
     current_pcc = ifelse(above_trace, current_pcc, 0.0f0)
     t_s = ifelse(above_trace, t_s, NaN32)
 
-    current_depth_m = (current_swe / 1.0f3) * (RHOFW / DENSITY)
-
     # Coverage: binary model (options.SPATIAL_SNOW = false)
     new_coverage = ifelse(current_swe > TRACESNOW_MM, 1.0f0, 0.0f0)
 
@@ -602,7 +630,6 @@ end
     swe[t] = ifelse(active, current_swe, 0.0f0)
     surf_water[t] = ifelse(active, ifelse(current_swe > 0.0f0, c_surf_water, 0.0f0), 0.0f0)
     pack_water[t] = ifelse(active, ifelse(current_swe > 0.0f0, c_pack_water, 0.0f0), 0.0f0)
-    snow_depth[t] = ifelse(active, ifelse(current_swe > 0.0f0, current_depth_m * 1.0f3, 0.0f0), 0.0f0)
     snow_albedo[t] = ifelse(active, ifelse((current_swe > 0.0f0) & !isnan(alb), alb, NaN32), NaN32)
 
     swe_surf_mm_out = min(current_swe, MAX_SURFACE_SWE_MM)
@@ -613,6 +640,9 @@ end
     )
     t_s_out = min(t_s_out, 0.0f0)
 
+    density = snow_density(old_depth_m, old_swq_pre, p_snow, t_avg, t_s_out)
+    current_depth_m = (current_swe / 1.0f3) * (RHO_W / density)
+    snow_depth[t] = ifelse(active, ifelse(current_swe > 0.0f0, current_depth_m * 1.0f3, 0.0f0), 0.0f0)
     snow_surf_temp[t] = ifelse(active, ifelse(current_swe > 0.0f0, t_s_out, NaN32), NaN32)
     snow_coverage[t] = ifelse(active, new_coverage, 0.0f0)
     melt_out[t] = ifelse(active, melt, 0.0f0)
