@@ -285,14 +285,15 @@ function update_soil!(model)
 end
 
 @kernel inbounds = true function soil_conductivity_kernel!(
-        moist, ice_frac, soil_dens_min, bulk_dens_min, quartz, ORGANIC_FRAC, porosity, kappa
+        moist, ice_frac, depth, soil_dens_min, bulk_dens_min, quartz, ORGANIC_FRAC, porosity, kappa
     )
-    (; KW, KI, KS_ORG, KDRY_ORG) = Constants
+    (; KW, KI, KS_ORG, KDRY_ORG, MM_IN_M) = Constants
 
     I = @index(Global)
 
-    # 1. Unfrozen water content
-    Wu = moist[I] - ice_frac[I]
+    # 1. Total and unfrozen water as volume fractions (moisture is in mm, liquid plus ice)
+    water_fraction = moist[I] / (depth[I] * MM_IN_M)
+    Wu = water_fraction - ice_frac[I]
 
     # 2. Dry conductivity (Kdry)
     # Formula: (0.135*bulk + 64.7) / (soil_dens - 0.947*bulk)
@@ -300,7 +301,7 @@ end
     Kdry = (1.0f0 - ORGANIC_FRAC) * Kdry_min + ORGANIC_FRAC * KDRY_ORG
 
     # 3. Fractional degree of saturation (Sr)
-    Sr = ifelse(porosity[I] > 0.0f0, moist[I] / porosity[I], 0.0f0)
+    Sr = ifelse(porosity[I] > 0.0f0, water_fraction / porosity[I], 0.0f0)
 
     # 4. Mineral soil conductivity (Ks_min)
     Ks_min = ifelse(
@@ -317,14 +318,14 @@ end
 
     # 5. Saturated conductivity (Ksat)
     Ksat = ifelse(
-        Wu == moist[I],
+        Wu == water_fraction,
         fastpow(Ks, 1.0f0 - porosity[I]) * fastpow(KW, porosity[I]),
         fastpow(Ks, 1.0f0 - porosity[I]) * fastpow(KI, porosity[I] - Wu) * fastpow(KW, Wu)
     )
 
     # 6. Effective saturation parameter (Ke)
     Ke = ifelse(
-        Wu == moist[I],
+        Wu == water_fraction,
         0.7f0 * fastlog10(max(Sr, 1.0f-10)) + 1.0f0,
         Sr
     )
@@ -341,7 +342,7 @@ end
 
 function update_soil_conductivity!(model)
     (; ORGANIC_FRAC) = Constants
-    (; minimum_particle_density, minimum_bulk_density, quartz_content, porosity) = model.soil_parameters
+    (; minimum_particle_density, minimum_bulk_density, quartz_content, porosity, depth) = model.soil_parameters
     (; thermal_conductivity, moisture, ice_fraction) = model.soil_variables
 
     kernel = soil_conductivity_kernel!(get_backend(moisture))
@@ -349,6 +350,7 @@ function update_soil_conductivity!(model)
     kernel(
         moisture,
         ice_fraction,
+        depth,
         minimum_particle_density,
         minimum_bulk_density,
         quartz_content,
@@ -367,21 +369,22 @@ end
 Update the soil's volumetric heat capacity based on new soil moisture and ice fraction values.
 """
 function update_soil_volumetric_heat_capacity!(model)
-    (; bulk_density, particle_density) = model.soil_parameters
+    (; bulk_density, particle_density, depth) = model.soil_parameters
     (; heat_capacity, moisture, ice_fraction) = model.soil_variables
-    (; RHO_W, ORGANIC_FRAC) = Constants
+    (; MM_IN_M, ORGANIC_FRAC) = Constants
 
     @. begin
         # Calculate Cs
         # (1.0 - ORGANIC_FRAC) splits the soil_fract into mineral/organic components
         # Constant values are volumetric heat capacities in J/m^3/K
+        # moisture (mm) is liquid water plus ice, ice_fraction is a volume fraction
 
         heat_capacity = (
             2.0f6 * (bulk_density / particle_density) * (1.0f0 - ORGANIC_FRAC) +
                 2.7f6 * (bulk_density / particle_density) * ORGANIC_FRAC +
-                4.2f6 * (moisture / RHO_W) +
+                4.2f6 * (moisture / (depth * MM_IN_M) - ice_fraction) +
                 1.9f6 * ice_fraction +
-                1.3f3 * (1.0f0 - ((bulk_density / particle_density) + (moisture / RHO_W) + ice_fraction))
+                1.3f3 * (1.0f0 - ((bulk_density / particle_density) + moisture / (depth * MM_IN_M)))
         )
     end
 
