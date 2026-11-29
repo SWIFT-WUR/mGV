@@ -8,6 +8,7 @@ struct SurfaceEnergyVariables{M <: AbstractVector, T <: AbstractVector}
     potential_evaporation::T
     soil_potential_evaporation::T
     total_evapotranspiration::M
+    snow_sublimation::M
 
     # Derived/intermediate
     aerodynamic_resistance::T
@@ -27,6 +28,7 @@ function SurfaceEnergyVariables(grid_dims, tile_dims)
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
+        zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
@@ -108,7 +110,7 @@ function SoilVariables(grid_dims, soil_dims)
     )
 end
 
-using .Constants: SVP_A, SVP_B, SVP_C, G, PA_PER_KPA, R_AIR, T_FREEZE, LAPSE_RATE
+using .Constants: SVP_A, SVP_B, SVP_C, G, PA_PER_KPA, R_AIR, T_FREEZE, LAPSE_RATE, LAT_VAP
 
 """
     calculate_svp(air_temperature)

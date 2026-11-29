@@ -421,9 +421,9 @@ function update_water_canopy_storage!(model::Model)
 end
 
 @kernel inbounds = true function total_evapotranspiration_kernel!(
-        total_evapotranspiration,
+        total_evapotranspiration, snow_sublimation,
         @Const(soil_evaporation), @Const(canopy_evaporation), @Const(transpiration),
-        @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
+        @Const(sublimation), @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
         @Const(cell_tiles), @Const(band)
     )
     i = @index(Global, Linear)
@@ -431,27 +431,31 @@ end
     # 1. Initialize with Soil Evaporation
     acc = soil_evaporation[i]
 
-    # 2. Accumulate Vegetation Fluxes
+    # 2. Accumulate Vegetation Fluxes and snow sublimation
+    acc_sub = 0.0f0
     for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
         acc += (
             canopy_evaporation[t] * vegetation_fraction[t] + transpiration[t]
         ) * canopy_coverage[t] * AreaFract[band[t]]
+        acc_sub += sublimation[t] * vegetation_fraction[t] * AreaFract[band[t]]
     end
-    total_evapotranspiration[i] = acc
+    snow_sublimation[i] = acc_sub
+    total_evapotranspiration[i] = acc + acc_sub
 end
 
 # Eq. (23): Total evapotranspiration
 function update_total_evapotranspiration!(model)
-    (; total_evapotranspiration) = model.surface_energy_variables
+    (; total_evapotranspiration, snow_sublimation) = model.surface_energy_variables
     (; transpiration, canopy_evaporation) = model.canopy_variables
     soil_evaporation = model.soil_variables.evaporation
+    (; sublimation) = model.snow_variables
     (; vegetation_fraction, canopy_coverage) = model.vegetation_parameters
     (; snow_band_area_fraction) = model.grid_parameters
 
     total_evapotranspiration_kernel!(get_backend(total_evapotranspiration))(
-        total_evapotranspiration,
+        total_evapotranspiration, snow_sublimation,
         soil_evaporation, canopy_evaporation, transpiration,
-        vegetation_fraction, canopy_coverage, snow_band_area_fraction,
+        sublimation, vegetation_fraction, canopy_coverage, snow_band_area_fraction,
         model.tiles.cell_tiles, model.tiles.band;
         ndrange = size(total_evapotranspiration)
     )
