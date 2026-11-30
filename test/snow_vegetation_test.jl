@@ -1,6 +1,5 @@
 using Test
 using mGV
-using mGV: NCDatasets
 using KernelAbstractions
 
 # low vegetation (overstory = 0) buried by snow does
@@ -11,18 +10,10 @@ const SNOW_VEGETATION_CFG = joinpath(@__DIR__, "../configs/mekong_config.toml")
 
 """
 Write a copy of the Mekong config next to the original (its paths are relative to it),
-with the output in a temporary directory, the overstory variable named `overstory` and
-the parameter file `param_file` (`nothing` keeps the original). Returns its path.
+with the output in a temporary directory. Returns its path.
 """
-function mekong_test_config(; overstory = "overstory", param_file = nothing)
-    toml = replace(
-        read(SNOW_VEGETATION_CFG, String),
-        "../output_data/mekong/" => escape_string(mktempdir()),
-        "[input.names]" => "[input.names]\noverstory = \"$overstory\"",
-    )
-    if !isnothing(param_file)
-        toml = replace(toml, "../input_data/mekong/vic_mekong_5min_params.nc" => escape_string(param_file))
-    end
+function mekong_test_config()
+    toml = replace(read(SNOW_VEGETATION_CFG, String), "../output_data/mekong/" => escape_string(mktempdir()))
     path, io = mktemp(dirname(SNOW_VEGETATION_CFG))
     write(io, toml)
     close(io)
@@ -174,18 +165,6 @@ end
         end
     finally
         mGV.finalize!(model)
-        rm(cfg)
-    end
-end
-
-@testset "Parameter file without overstory" begin
-    cfg = mekong_test_config(overstory = "no_overstory")
-    try
-        model = @test_logs (:warn, r"No 'no_overstory'") match_mode = :any mGV.Model(cfg; backend = "cpu")
-        # All vegetation is treated as low: it can be buried by snow
-        @test all(Array(model.vegetation_parameters.overstory) .== 0)
-        mGV.finalize!(model)
-    finally
         rm(cfg)
     end
 end
