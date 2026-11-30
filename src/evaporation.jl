@@ -120,9 +120,9 @@ end
         minimum_resistance[t]
     )
     # Leaves buried under snow do not evaporate (as VIC); overstory leaves still do
-    s = buried_fraction(snow_coverage[t], overstory[t])
+    buried_frac = buried_fraction(snow_coverage[t], overstory[t])
     # Bare soil (the last vegetation type) has no canopy
-    canopy_evaporation[t] = ifelse(veg[t] == nveg, 0.0f0, evap * (1.0f0 - s))
+    canopy_evaporation[t] = ifelse(veg[t] == nveg, 0.0f0, evap * (1.0f0 - buried_frac))
 end
 
 function update_canopy_evaporation!(model::Model)
@@ -255,11 +255,11 @@ end
         rc_factor = Tfact * VPDfact
 
         # --- low vegetation under the snowpack does not transpire (as VIC); overstory is not buried ---
-        snow_free = ONE - buried_fraction(snow_coverage[t], overstory[t])
+        buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
         # --- Transpiration Calculation ---
         # Output aggregation in io_writer sums trans_val directly (no extra Cv weight).
-        trans_val = clamp(cv * dry_time_factor * pe * g_sw_veg * rc_factor * snow_free, ZERO, Inf32)
+        trans_val = clamp(cv * dry_time_factor * pe * g_sw_veg * rc_factor * (ONE - buried_frac), ZERO, Inf32)
 
         # =========================================================
         # --- Layer Apportionment (E1, E2) without branching ---
@@ -384,7 +384,7 @@ end
     e = canopy_evaporation[t]
     p = band_precipitation[band[t]]
     c = canopy_coverage[t]
-    s = buried_fraction(snow_coverage[t], overstory[t])  # 0 = leaves above the snow
+    buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
     # Leaves above the snow: the storage catches precipitation, the overflow falls through.
     # Throughfall = (excess * coverage) + (precipitation * (1 - coverage)), with the
@@ -396,8 +396,8 @@ end
     # water (per canopy area, hence * c) go to the snowpack
     throughfall_buried = p + w * c
 
-    throughfall[t] = (1.0f0 - s) * throughfall_open + s * throughfall_buried
-    water_storage[t] = (1.0f0 - s) * storage_open
+    throughfall[t] = (1.0f0 - buried_frac) * throughfall_open + buried_frac * throughfall_buried
+    water_storage[t] = (1.0f0 - buried_frac) * storage_open
 end
 
 function update_water_canopy_storage!(model::Model)
