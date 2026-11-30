@@ -96,12 +96,11 @@ end
     EactAir = min(EactAir_raw, es_Ta)  # [Pa]
 
     # 3. Latent Heat Parameters
-    L_sub = 2.845f6   # Latent heat of sublimation [J/kg]
-    Ls_Ra = rho_air * L_sub / max(ra, 1.0f0) * 0.622f0 / ps_eff  # [W/m²/Pa]
+    Ls_Ra = rho_air * LAT_SUB / max(ra, 1.0f0) * 0.622f0 / ps_eff  # [W/m²/Pa]
     es0 = 611.0f0     # Saturation vapor pressure at 0°C [Pa]
     # At 0 °C the surface is wet and exchanges vapour with liquid water (heat of vaporization);
     # below 0 °C it exchanges vapour with ice (heat of sublimation)
-    LE_0 = Ls_Ra * LAT_VAP / L_sub * (es0 - EactAir)   # Latent energy at Ts=0°C (for melt energy)
+    LE_0 = Ls_Ra * LAT_VAP / LAT_SUB * (es0 - EactAir)   # Latent energy at Ts=0°C (for melt energy)
 
     # 4. Energy Balance Formulation
     # Base RHS without LE term (LE will be in the residual):
@@ -124,12 +123,12 @@ end
 
         # Compute LE at capped surface temp (snow surface can't be > 0°C)
         ts_cap = min(ts, 0.0f0)
-        es_ts_cap = es0 * exp(21.87f0 * ts_cap / max(265.5f0 + ts_cap, 1.0f0))
+        es_ts_cap = es0 * exp(SVP_ICE_B * ts_cap / max(SVP_ICE_C + ts_cap, 1.0f0))
         le_ts = Ls_Ra * (es_ts_cap - EactAir)
 
         # Objective function and derivative; sublimation takes energy from the surface
         f_val = lw_out + h_sens + le_ts - rhs_base
-        dles_dts = 21.87f0 * es_ts_cap / max(265.5f0 + ts_cap, 1.0f0)
+        dles_dts = SVP_ICE_B * es_ts_cap / max(SVP_ICE_C + ts_cap, 1.0f0)
         dle_dts = ifelse(ts < 0.0f0, Ls_Ra * dles_dts, 0.0f0)
         df_val = 4.0f0 * sig_eps * @fastmath(Ts_K^3) + ha + dle_dts
 
@@ -151,13 +150,13 @@ end
     # 7. Sublimation (negative: deposition) at the surface temperature [mm/day]
     ts_no_melt = min(ts, 0.0f0)
     is_melting = melt_energy_net > 0.0f0  # the balance at 0 °C decides
-    es_no_melt = es0 * exp(21.87f0 * ts_no_melt / max(265.5f0 + ts_no_melt, 1.0f0))
+    es_no_melt = es0 * exp(SVP_ICE_B * ts_no_melt / max(SVP_ICE_C + ts_no_melt, 1.0f0))
     le_no_melt = Ls_Ra * (es_no_melt - EactAir)
 
     # 8. Merge Execution Paths
     final_ts = ifelse(is_melting, ts_melt, ts_no_melt)
     final_melt_energy = ifelse(is_melting, melt_heat_out, 0.0f0)
-    sub_mass_mm = ifelse(is_melting, LE_0 / LAT_VAP, le_no_melt / L_sub) * 86400.0f0
+    sub_mass_mm = ifelse(is_melting, LE_0 / LAT_VAP, le_no_melt / LAT_SUB) * 86400.0f0
 
     return final_ts, final_melt_energy, sub_mass_mm
 end

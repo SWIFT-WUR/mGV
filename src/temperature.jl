@@ -56,7 +56,7 @@
         Tk = current_tsurf + T_FREEZE
 
         # Latent Heat of Vaporization using RHO_W
-        term4 = RHO_W * (2.501f6 - 2370.0f0 * current_tsurf) * et_factor
+        term4 = RHO_W * (LAT_VAP - 2370.0f0 * current_tsurf) * et_factor
 
         # Function value using SIGMA
         f_val = (EMISSIVITY * SIGMA * (Tk^4) + LHS_coeff * Tk) - (RHS_const - term4)

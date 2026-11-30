@@ -110,7 +110,7 @@ function SoilVariables(grid_dims, soil_dims)
     )
 end
 
-using .Constants: SVP_A, SVP_B, SVP_C, G, PA_PER_KPA, R_AIR, T_FREEZE, LAPSE_RATE, LAT_VAP
+using .Constants: SVP_A, SVP_B, SVP_C, G, PA_PER_KPA, R_AIR, T_FREEZE, LAPSE_RATE, LAT_VAP, LAT_SUB, LAT_VAP_SLOPE, SVP_ICE_B, SVP_ICE_C
 
 """
     calculate_svp(air_temperature)
@@ -174,5 +174,5 @@ Compute the latent heat of vaporization (J/kg)
 Note: input temperature should be in degC
 """
 function calculate_latent_heat(air_temperature)
-    return 2.501f6 - 2361.0f0 * air_temperature # [K/kg]
+    return LAT_VAP - LAT_VAP_SLOPE * air_temperature # [K/kg]
 end
