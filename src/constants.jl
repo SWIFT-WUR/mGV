@@ -58,6 +58,7 @@ PhysConsts = (;
     K_L::Float32 = 0.1
     VON_KARMAN::Float32 = 0.4
     Z2::Float32 = 10.0
+    DISPLACEMENT_HEIGHT_RATIO::Float32 = 0.67  # displacement height over canopy height [-]
     RI_CR::Float32 = 0.2
     EMISSIVITY::Float32 = 0.97
 
@@ -79,7 +80,7 @@ PhysConsts = (;
 end
 
 SimConsts = (;
-    K_L, VON_KARMAN, Z2, RI_CR, EMISSIVITY, KI, KW, KDRY_ORG, KS_ORG,
+    K_L, VON_KARMAN, Z2, DISPLACEMENT_HEIGHT_RATIO, RI_CR, EMISSIVITY, KI, KW, KDRY_ORG, KS_ORG,
     ORGANIC_FRAC, BULK_DENS_ORG, SOIL_DENS_ORG,
 )
 
