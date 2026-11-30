@@ -37,10 +37,6 @@ end
     @test bf(0.4f0, 0.0f0) == 0.4f0
     # Overstory: never buried
     @test bf(1.0f0, 1.0f0) == 0
-    # No snow data, or cover out of range
-    @test bf(NaN32, 0.0f0) == 0
-    @test bf(1.5f0, 0.0f0) == 1
-    @test bf(-0.2f0, 0.0f0) == 0
 end
 
 @testset "Leaf water storage under snow (kernel)" begin
@@ -130,7 +126,6 @@ end
 
         free = vegetation_fluxes(0.0f0)
         buried = vegetation_fluxes(1.0f0)
-        nodata = vegetation_fluxes(NaN32)
 
         low = (overstory .== 0) .& (veg .< nveg)
         high = overstory .== 1
@@ -157,10 +152,6 @@ end
             for name in keys(free)
                 @test getfield(buried, name)[high, :] == getfield(free, name)[high, :]
             end
-        end
-
-        @testset "no snow data counts as no snow" begin
-            @test nodata == free
         end
 
         @testset "bare soil" begin

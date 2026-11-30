@@ -1,11 +1,8 @@
 """
 Share of the tile's vegetation buried under snow: the snow cover for low vegetation,
-0 for overstory (tall vegetation stays above the snow). NaN cover counts as no snow.
+0 for overstory (tall vegetation stays above the snow).
 """
-@inline function buried_fraction(snow_cov, overstory)
-    sc = ifelse(isnan(snow_cov), 0.0f0, clamp(snow_cov, 0.0f0, 1.0f0))
-    return ifelse(overstory < 0.5f0, sc, 0.0f0)
-end
+@inline buried_fraction(snow_cov, overstory) = ifelse(overstory < 0.5f0, snow_cov, 0.0f0)
 
 function canopy_evap_physics(
         ws, max_ws, pot_evap, ra, rarc,
