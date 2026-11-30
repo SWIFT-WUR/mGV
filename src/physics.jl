@@ -42,10 +42,12 @@ end
 struct CanopyVariables{T <: AbstractVector, M <: AbstractMatrix}
     # State
     water_storage::T
+    snow_storage::T  # snow on the branches of tall vegetation, per tile area
 
     # Fluxes
     throughfall::T
     canopy_evaporation::T
+    canopy_sublimation::T  # of the snow on the branches, per tile area
     transpiration::T
     transpiration_layers::M  # (ntiles, 2): the top two soil layers, the bottom one has no roots
 
@@ -58,6 +60,8 @@ end
 
 function CanopyVariables(dims)
     return CanopyVariables(
+        zeros(Float32, dims),
+        zeros(Float32, dims),
         zeros(Float32, dims),
         zeros(Float32, dims),
         zeros(Float32, dims),

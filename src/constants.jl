@@ -98,6 +98,9 @@ SimConsts = (;
     NEW_SNOW_THRESH_MM::Float32 = 0.001    # Match TRACESNOW [mm]
     LIQUID_WATER_CAP::Float32 = 0.035    # Liquid water holding capacity fraction [-]
     MAX_SURFACE_SWE_MM::Float32 = 125.0    # Maximum snow water equivalent (SWE) in the surface layer [mm]
+    MIN_SNOW_ENERGY_BALANCE_MM::Float32 = 1.0    # Thinner snow gets no energy balance of its own [mm]
+    MIN_RAIN_TEMP::Float32 = -0.5    # Below this air temperature all precipitation is snow [°C]
+    MAX_SNOW_TEMP::Float32 = 0.5    # Above this air temperature all precipitation is rain [°C]
 
     # Thermodynamic properties
     VCPICE_WQ::Float32 = 2117.27  # Specific heat capacity of ice per water-equiv [J/(kg·K)]
@@ -108,7 +111,8 @@ end
 
 SnowConsts = (;
     NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B,
-    TRACESNOW_MM, NEW_SNOW_THRESH_MM, LIQUID_WATER_CAP, MAX_SURFACE_SWE_MM,
+    TRACESNOW_MM, NEW_SNOW_THRESH_MM, LIQUID_WATER_CAP, MAX_SURFACE_SWE_MM, MIN_SNOW_ENERGY_BALANCE_MM,
+    MIN_RAIN_TEMP, MAX_SNOW_TEMP,
     VCPICE_WQ, LATICE, RHOFW, DENSITY,
 )
 

@@ -429,28 +429,67 @@ end
 
 @kernel inbounds = true function water_canopy_storage_kernel!(
         throughfall, water_storage,
-        @Const(maximum_water_storage), @Const(canopy_evaporation),
+        @Const(maximum_water_storage), canopy_evaporation,
         @Const(band_precipitation), @Const(canopy_coverage), @Const(band),
-        @Const(overstory), @Const(snow_coverage)
+        @Const(overstory), @Const(snow_coverage),
+        snow_storage, @Const(band_air_temperature), enable_snow
     )
+    (; K_L, MIN_SNOW_ENERGY_BALANCE_MM) = Constants
     t = @index(Global, Linear)
 
-    w = water_storage[t]
-    mx = maximum_water_storage[t]
-    e = canopy_evaporation[t]
-    p = band_precipitation[band[t]]
-    c = canopy_coverage[t]
+    # Units: leaf water is in mm per canopy area; branch snow and throughfall are in mm per
+    # tile area. Multiplying by `cover` converts the first to the second.
+    cover = canopy_coverage[t]
+    leaf_water = water_storage[t]
+    leaf_capacity = maximum_water_storage[t]  # K_L * LAI / cover
+    precip = band_precipitation[band[t]]
     buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
-    # Leaves above the snow: the storage catches precipitation, the overflow falls through.
-    # Throughfall = (excess * coverage) + (precipitation * (1 - coverage)), with the
-    # excess computed from the old storage: max(0, (W + P - E) - Wm)
-    throughfall_open = (max(0.0f0, w + p - e - mx) * c) + (p * (1.0f0 - c))
-    storage_open = clamp(w + p - e, 0.0f0, mx)
+    # --- Snow on the branches of tall vegetation ---
+    # It is stored per tile area: the amount does not change when the monthly canopy coverage does
+    tair = band_air_temperature[band[t]]
+    is_tall = enable_snow & (overstory[t] > 0.5f0)
+    snowfall = ifelse(is_tall, precip * (1.0f0 - rain_fraction(tair)), 0.0f0)
+    rain = precip - snowfall
 
-    # Leaves under the snow: nothing is caught, all precipitation and the stored
-    # water (per canopy area, hence * c) go to the snowpack
-    throughfall_buried = p + w * c
+    # The branches hold 0.5 mm per unit of leaf area below -3 °C, rising to 4 times that
+    # above -1 °C, where the snow is sticky
+    lai = leaf_capacity * cover / K_L
+    stickiness = clamp(1.5f0 * tair + 5.5f0, 1.0f0, 4.0f0)
+    snow_capacity = 0.5f0 * lai * stickiness
+
+    # The fuller the branches, the smaller the share they catch of the snowfall on the canopy,
+    # and never more than the room left
+    branch_snow = snow_storage[t]
+    empty_share = 1.0f0 - branch_snow / snow_capacity
+    room = snow_capacity - branch_snow
+    caught = empty_share * snowfall * cover
+    caught = ifelse(snow_capacity > 0.0f0, max(min(caught, room), 0.0f0), 0.0f0)
+    branch_snow += caught
+
+    # On a day without snowfall, branch snow too thin for its own energy balance falls off
+    too_thin = branch_snow < MIN_SNOW_ENERGY_BALANCE_MM * cover
+    fallen = ifelse((snowfall == 0.0f0) & too_thin, branch_snow, 0.0f0)
+    branch_snow -= fallen
+    snow_storage[t] = branch_snow
+
+    # Leaves that carry snow do not evaporate
+    evap = ifelse(branch_snow > 0.0f0, 0.0f0, canopy_evaporation[t])
+    canopy_evaporation[t] = evap
+
+    # --- Leaves above the snowpack ---
+    # Rain the leaves cannot hold drips off (per canopy area)
+    drip = max(0.0f0, leaf_water + rain - evap - leaf_capacity)
+    # Under the canopy: the drip and the snowfall, minus what the branches caught, plus what fell off
+    under_canopy = (drip + snowfall) * cover - caught + fallen
+    # Beside the canopy: all precipitation reaches the ground
+    beside_canopy = precip * (1.0f0 - cover)
+    throughfall_open = under_canopy + beside_canopy
+    storage_open = clamp(leaf_water + rain - evap, 0.0f0, leaf_capacity)
+
+    # --- Leaves buried in the snowpack ---
+    # Nothing is caught: all precipitation and the leaf water go to the snowpack
+    throughfall_buried = precip + leaf_water * cover
 
     throughfall[t] = (1.0f0 - buried_frac) * throughfall_open + buried_frac * throughfall_buried
     water_storage[t] = (1.0f0 - buried_frac) * storage_open
@@ -458,9 +497,9 @@ end
 
 function update_water_canopy_storage!(model::Model)
     # Band-adjusted precipitation (Pfactor / AreaFract), not the grid-cell mean
-    (; band_precipitation) = model.snow_variables
+    (; band_precipitation, band_air_temperature) = model.snow_variables
     (;
-        water_storage, maximum_water_storage, throughfall, canopy_evaporation,
+        water_storage, maximum_water_storage, throughfall, canopy_evaporation, snow_storage,
     ) = model.canopy_variables
 
     (; canopy_coverage, overstory) = model.vegetation_parameters
@@ -470,7 +509,8 @@ function update_water_canopy_storage!(model::Model)
         throughfall, water_storage,
         maximum_water_storage, canopy_evaporation,
         band_precipitation, canopy_coverage, model.tiles.band,
-        overstory, snow_coverage;
+        overstory, snow_coverage,
+        snow_storage, band_air_temperature, model.config.enable_snow;
         ndrange = size(water_storage)
     )
     return nothing
@@ -479,7 +519,7 @@ end
 @kernel inbounds = true function total_evapotranspiration_kernel!(
         total_evapotranspiration, snow_sublimation,
         @Const(soil_evaporation), @Const(canopy_evaporation), @Const(transpiration),
-        @Const(sublimation), @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
+        @Const(sublimation), @Const(canopy_sublimation), @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
         @Const(cell_tiles), @Const(band)
     )
     i = @index(Global, Linear)
@@ -493,7 +533,8 @@ end
         acc += (
             canopy_evaporation[t] * vegetation_fraction[t] + transpiration[t]
         ) * canopy_coverage[t] * AreaFract[band[t]]
-        acc_sub += sublimation[t] * vegetation_fraction[t] * AreaFract[band[t]]
+        # Snow sublimation on the ground and on the branches
+        acc_sub += (sublimation[t] + canopy_sublimation[t]) * vegetation_fraction[t] * AreaFract[band[t]]
     end
     snow_sublimation[i] = acc_sub
     total_evapotranspiration[i] = acc + acc_sub
@@ -502,7 +543,7 @@ end
 # Eq. (23): Total evapotranspiration
 function update_total_evapotranspiration!(model)
     (; total_evapotranspiration, snow_sublimation) = model.surface_energy_variables
-    (; transpiration, canopy_evaporation) = model.canopy_variables
+    (; transpiration, canopy_evaporation, canopy_sublimation) = model.canopy_variables
     soil_evaporation = model.soil_variables.evaporation
     (; sublimation) = model.snow_variables
     (; vegetation_fraction, canopy_coverage) = model.vegetation_parameters
@@ -511,7 +552,7 @@ function update_total_evapotranspiration!(model)
     total_evapotranspiration_kernel!(get_backend(total_evapotranspiration))(
         total_evapotranspiration, snow_sublimation,
         soil_evaporation, canopy_evaporation, transpiration,
-        sublimation, vegetation_fraction, canopy_coverage, snow_band_area_fraction,
+        sublimation, canopy_sublimation, vegetation_fraction, canopy_coverage, snow_band_area_fraction,
         model.tiles.cell_tiles, model.tiles.band;
         ndrange = size(total_evapotranspiration)
     )
