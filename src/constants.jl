@@ -60,6 +60,7 @@ PhysConsts = (;
     Z2::Float32 = 10.0
     DISPLACEMENT_HEIGHT_RATIO::Float32 = 0.67  # displacement height over canopy height [-]
     RI_CR::Float32 = 0.2
+    SOIL_ARCHITECTURAL_RESISTANCE::Float32 = 100.0
     EMISSIVITY::Float32 = 0.97
 
     # Thermal conductivity constants
