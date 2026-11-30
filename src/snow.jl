@@ -1,5 +1,6 @@
 using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW, DENSITY,
-    K_L, EMISSIVITY, T_FREEZE, DAY_SEC, MIN_RAIN_TEMP, MAX_SNOW_TEMP
+    K_L, EMISSIVITY, T_FREEZE, DAY_SEC, MIN_RAIN_TEMP, MAX_SNOW_TEMP,
+    WIND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO
 struct SnowVariables{T <: AbstractVector, I <: AbstractVector, V <: AbstractVector}
     # Per tile (see `Tiles`)
     snow_water_equivalent::T
@@ -245,6 +246,22 @@ branches differs in two ways:
     end
 end
 
+"""
+Aerodynamic resistance (s/m) of the snow under a tall canopy: the wind of the trunk space,
+with a log profile from 2 m down to the snow (roughness length `z0_snow`). `z0`, `d` and `n`
+are the roughness length, displacement height and wind attenuation of the canopy.
+"""
+function under_canopy_resistance(z0, d, n, wind, z0_snow)
+    h = d / DISPLACEMENT_HEIGHT_RATIO  # canopy height
+    z_w = 1.5f0 * h - 0.5f0 * d   # top of the rough layer above the canopy
+    trunk_height = 0.2f0 * h      # the same share of the canopy height for all forests
+    # Wind at the canopy top and in the trunk space, as a share of the wind at `WIND_HEIGHT` above the canopy
+    wind_top = (log((z_w - d) / z0) - 1.0f0 + (h - d) / (z_w - d)) / log((WIND_HEIGHT + z0) / z0)
+    wind_trunk = wind_top * exp(n * (trunk_height / h - 1.0f0))
+    # 0.16 is the von Kármán constant squared
+    return log(2.0f0 / z0_snow + 1.0f0) * log(trunk_height / z0_snow) / (0.16f0 * wind_trunk * wind)
+end
+
 # Computing the daily mass and energy balance of the snowpack tiles.
 @kernel inbounds = true function snow_dynamics_kernel!(
         # Snowpack state per tile (in/out)
@@ -285,7 +302,8 @@ end
         @Const(latitude),       # Latitude of each cell [°N]
 
         # Tile layout
-        @Const(cell), @Const(band)
+        @Const(cell), @Const(band),
+        vegetation_parameters   # Canopy cover, leaf area and wind profile of each tile
     )
     t = @index(Global, Linear)
     i = cell[t]
@@ -354,6 +372,22 @@ end
     u_2m = max(wind, 0.1f0) * 0.8375f0  # Scale 10m → 2m
     ra = (ln_z_z0 * ln_z_z0) / (0.16f0 * u_2m)   # s/m, neutral stability
     ra = clamp(ra, 50.0f0, 300.0f0)        # Clip at bounds
+
+    (;
+        overstory, canopy_coverage, radiation_attenuation, lai,
+        roughness_length, displacement_height, wind_attenuation,
+    ) = vegetation_parameters
+    # Under tall vegetation the snow is shaded, gets the longwave of the canopy (at air temperature)
+    # and the weak wind of the trunk space
+    if overstory[t] > 0.5f0
+        c = canopy_coverage[t]
+        # Sunlight through the gaps in the canopy and through its leaves
+        sw_in *= c > 0.0f0 ? 1.0f0 - c + c * exp(-radiation_attenuation[t] * lai[t] / c) : 1.0f0
+        lw_in = EMISSIVITY * SIGMA * (t_band + T_FREEZE)^4
+        ra = under_canopy_resistance(
+            roughness_length[t], displacement_height[t], wind_attenuation[t], max(wind, 0.1f0), z0_snow
+        )
+    end
 
     ann_prec = annual_prec_2d[i]
     max_distrib_slope = ifelse(isnan(ann_prec) | (ann_prec <= 0.0f0), 0.4, ann_prec / 5.0f2)
@@ -606,7 +640,7 @@ function calculate_snow_dynamics!(
         store_swq_gpu, store_coverage_gpu, max_snow_depth_gpu,
         throughfall_4d, tair_3d, swdown_gpu, lwdown_gpu, psurf_gpu, vp_gpu, wind_gpu,
         AreaFract_gpu, cv_gpu, annual_prec_gpu,
-        day_of_year::Int32, latitude, tiles::Tiles
+        day_of_year::Int32, latitude, tiles::Tiles, vegetation_parameters
     )
     # Dispatch the compute kernel
     kernel! = snow_dynamics_kernel!(get_backend(swe_gpu))
@@ -618,7 +652,7 @@ function calculate_snow_dynamics!(
         store_swq_gpu, store_coverage_gpu, max_snow_depth_gpu,
         throughfall_4d, tair_3d, swdown_gpu, lwdown_gpu, psurf_gpu, vp_gpu, wind_gpu,
         AreaFract_gpu, cv_gpu, annual_prec_gpu,
-        day_of_year, latitude, tiles.cell, tiles.band;
+        day_of_year, latitude, tiles.cell, tiles.band, vegetation_parameters;
         ndrange = size(swe_gpu)
     )
     return nothing
@@ -716,7 +750,7 @@ function update_snow!(model)
         throughfall, band_air_temperature,
         shortwave_down, longwave_down, surface_pressure, vapor_pressure, wind_speed,
         snow_band_area_fraction, vegetation_fraction, annual_precipitation,
-        doy, latitude, tiles
+        doy, latitude, tiles, model.vegetation_parameters
     )
 
     # Total per-band soil influx: pack drainage + rain on bare ground.
