@@ -26,6 +26,7 @@ function canopy_evap_physics(
     den_w = slope + gamma_val * (1.0f0 + rarc * inv_ra)
     den_rc = den_w + (gamma_val * rc * inv_ra)
 
+    # Wet canopy: pot_evap without the canopy resistance rc, only the architectural resistance rarc
     E_p_wet = pot_evap * (den_rc / max(den_w, 1.0f-6))
 
     # --- 4. VIC Evaporative Scaling (Branchless) ---
@@ -35,15 +36,12 @@ function canopy_evap_physics(
     #   Wratio: Evaluates the current canopy water storage as a fraction of its maximum capacity.
     #           It is safely clamped between 0.0 (completely dry) and 1.0 (fully wet).
     #
-    #   ra_ratio: Computes the aerodynamic resistance modifier.
-    #
     #   canopy_evap_star: Calculates the potential canopy evaporation scaled non-linearly
     #                     (to the 2/3rds power) based on how much water is currently present.
     # Leaves that can hold no water have none to evaporate
     Wratio = max_ws > 0.0f0 ? clamp(ws / max_ws, 0.0f0, 1.0f0) : 0.0f0
-    ra_ratio = ra / max(ra + rarc, 1.0f-6)
 
-    canopy_evap_star = fastpow(Wratio, 2.0f0 / 3.0f0) * E_p_wet * ra_ratio
+    canopy_evap_star = fastpow(Wratio, 2.0f0 / 3.0f0) * E_p_wet
 
     # --- 5. Fraction Calculation (f_n) ---
     # Determines what fraction of the timestep the canopy will be evaporating.
