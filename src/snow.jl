@@ -92,12 +92,12 @@ end
 
     # Vapour pressure: cap EactAir at es(Ta) to match VPD=0 condensation suppression
     EactAir_raw = clamp(vp_air * 1.0f3, 0.0f0, 15.0f3)
-    es_Ta = 611.0f0 * exp(17.27f0 * Ta / max(237.3f0 + Ta, 1.0f0))
+    es_Ta = SVP_A * PA_PER_KPA * exp(SVP_B * Ta / max(SVP_C + Ta, 1.0f0))
     EactAir = min(EactAir_raw, es_Ta)  # [Pa]
 
     # 3. Latent Heat Parameters
     Ls_Ra = rho_air * LAT_SUB / max(ra, 1.0f0) * 0.622f0 / ps_eff  # [W/m²/Pa]
-    es0 = 611.0f0     # Saturation vapor pressure at 0°C [Pa]
+    es0 = SVP_A * PA_PER_KPA   # Saturation vapor pressure at 0°C [Pa]
     # At 0 °C the surface is wet and exchanges vapour with liquid water (heat of vaporization);
     # below 0 °C it exchanges vapour with ice (heat of sublimation)
     LE_0 = Ls_Ra * LAT_VAP / LAT_SUB * (es0 - EactAir)   # Latent energy at Ts=0°C (for melt energy)

@@ -30,7 +30,7 @@ using Parameters
 
     # Energy and Radiation Constants
     LAT_VAP::Float32 = 2.501e6     # Latent heat of vaporization (J/kg)
-    LAT_SUB::Float32 = 2.845e6     # Latent heat of sublimation (J/kg)
+    LAT_SUB::Float32 = 2.835e6     # Latent heat of sublimation (J/kg): LAT_VAP + LATICE
     LAT_VAP_SLOPE::Float32 = 2361.0  # Decrease of LAT_VAP per °C (J/kg/°C)
     G::Float32 = 9.81              # Gravitational acceleration (m/s²)
     SIGMA::Float32 = 5.67e-8       # Stefan-Boltzmann constant (W/m²K⁴)
