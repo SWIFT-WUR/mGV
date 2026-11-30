@@ -1,4 +1,4 @@
-using .Constants: T_FREEZE, PA_PER_KPA, P_STD, C_P_AIR, DAY_SEC
+using .Constants: T_FREEZE, PA_PER_KPA, P_STD, C_P_AIR, DAY_SEC, SOIL_ARCHITECTURAL_RESISTANCE
 
 @kernel inbounds = true function band_forcings_kernel!(
         band_air_temperature, band_precipitation,
@@ -251,6 +251,9 @@ end
         architectural_resistance,
         minimum_resistance,
         lai,
+        canopy_coverage,
+        radiation_attenuation,
+        for_soil,
         cell_tiles,
         veg,
         nveg
@@ -279,7 +282,15 @@ end
 
     for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
         ra = aerodynamic_resistance[t]
-        if veg[t] < nveg && lai[t] > 0.0f0
+        radiation = net_radiation[t]
+        if for_soil
+            # Soil between the plants: no canopy resistance, and the radiation that comes through
+            # the gaps in the canopy and through its leaves (lai is per tile area, hence / coverage)
+            coverage = canopy_coverage[t]
+            radiation *= coverage > 0.0f0 ?
+                1.0f0 - coverage + coverage * exp(-radiation_attenuation[t] * lai[t] / coverage) : 1.0f0
+            resistance_ratio = SOIL_ARCHITECTURAL_RESISTANCE / ra  # both in s/m
+        elseif veg[t] < nveg && lai[t] > 0.0f0
             # Vegetation: canopy resistance without water stress (rmin / LAI)
             resistance_ratio = (
                 (minimum_resistance[t] / max(lai[t], EPS)) +
@@ -292,7 +303,7 @@ end
 
         potential_evaporation[t] = max(
             (
-                (slope * (net_radiation[t] * DAY_SEC) + (air_dens_term / ra)) /
+                (slope * (radiation * DAY_SEC) + (air_dens_term / ra)) /
                     (latent_heat * (slope + gamma * (1.0f0 + resistance_ratio)))
             ), 0.0f0
         )
@@ -304,12 +315,12 @@ function calculate_potential_evaporation!(
         grid_parameters::GridParameters,
         forcing_variables::ForcingVariables,
         surface_energy_variables::SurfaceEnergyVariables,
-        architectural_resistance,
-        minimum_resistance,
-        lai,
-        tiles::Tiles
+        vegetation_parameters::VegetationParameters,
+        tiles::Tiles;
+        for_soil::Bool = false
     )
     (; elevation) = grid_parameters
+    (; architectural_resistance, minimum_resistance, lai, canopy_coverage, radiation_attenuation) = vegetation_parameters
     (; net_radiation, aerodynamic_resistance) = surface_energy_variables
     (; air_temperature, surface_pressure, vapor_pressure) = forcing_variables
 
@@ -324,6 +335,9 @@ function calculate_potential_evaporation!(
         architectural_resistance,
         minimum_resistance,
         lai,
+        canopy_coverage,
+        radiation_attenuation,
+        for_soil,
         tiles.cell_tiles,
         tiles.veg,
         tiles.nveg,
@@ -355,9 +369,7 @@ function update_energy_balance!(model::Model)
         model.grid_parameters,
         model.forcing_variables,
         model.surface_energy_variables,
-        model.vegetation_parameters.architectural_resistance,
-        model.vegetation_parameters.minimum_resistance,
-        model.vegetation_parameters.lai,
+        model.vegetation_parameters,
         model.tiles,
     )
 
@@ -375,10 +387,9 @@ function update_energy_balance!(model::Model)
         model.grid_parameters,
         model.forcing_variables,
         model.surface_energy_variables,
-        model.vegetation_parameters.architectural_resistance,
-        model.vegetation_parameters.minimum_resistance,
-        model.vegetation_parameters.lai,
-        model.tiles,
+        model.vegetation_parameters,
+        model.tiles;
+        for_soil = true,
     )
     return nothing
 end
