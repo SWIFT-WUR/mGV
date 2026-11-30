@@ -45,7 +45,8 @@ end
         w = copy(w0)
         throughfall = zeros(Float32, 3)
         mGV.water_canopy_storage_kernel!(CPU())(
-            throughfall, w, mx, e, p, c, band, overstory, snow; ndrange = 3
+            throughfall, w, mx, e, p, c, band, overstory, snow,
+            zeros(Float32, 3), [5.0f0], true; ndrange = 3  # no snow on the branches at 5 °C
         )
         return throughfall, w
     end

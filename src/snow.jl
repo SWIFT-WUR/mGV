@@ -1,4 +1,5 @@
-using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW, DENSITY
+using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW, DENSITY,
+    K_L, EMISSIVITY, T_FREEZE, DAY_SEC, MIN_RAIN_TEMP, MAX_SNOW_TEMP
 struct SnowVariables{T <: AbstractVector, I <: AbstractVector, V <: AbstractVector}
     # Per tile (see `Tiles`)
     snow_water_equivalent::T
@@ -173,6 +174,77 @@ water, the water left and the cold content left, which is exactly 0 once it is u
     return frozen, water - frozen, cc_left
 end
 
+"""Share of the precipitation that falls as rain: none below `MIN_RAIN_TEMP`, all above `MAX_SNOW_TEMP`."""
+@inline rain_fraction(tair) = clamp((tair - MIN_RAIN_TEMP) / (MAX_SNOW_TEMP - MIN_RAIN_TEMP), 0.0f0, 1.0f0)
+
+"""
+Melt and sublimation of the snow on the branches of tall vegetation, per canopy area.
+
+This calls `snow_surface_temp_nr`, the solver for the snowpack on the ground. Snow on
+branches differs in two ways:
+- It emits longwave from two faces, top and bottom; the solver assumes one. So we divide its
+  whole energy balance by 2: the solver gets half the incoming radiation and half the exchange
+  with the air (twice the resistance), finds the same temperature, and returns half the melt
+  and vapour, which we double.
+- Snow makes the canopy smoother, so its aerodynamic resistance is 10 times that of the
+  canopy without snow.
+"""
+@kernel inbounds = true function canopy_snow_kernel!(
+        snow_storage, water_storage, throughfall, canopy_sublimation,
+        @Const(maximum_water_storage), @Const(canopy_coverage), @Const(radiation_attenuation),
+        @Const(aerodynamic_resistance), @Const(snow_surface_temperature), @Const(surface_temperature),
+        @Const(tair_band), @Const(swdown), @Const(lwdown), @Const(psurf), @Const(vp),
+        @Const(cell), @Const(band)
+    )
+    t = @index(Global, Linear)
+    i = cell[t]
+    canopy_sublimation[t] = 0.0f0
+    if snow_storage[t] > 0.0f0
+        # Everything in this block is in mm per canopy area; `* cover` converts back to tile area
+        cover = canopy_coverage[t]
+        branch_snow = snow_storage[t] / cover
+        leaf_water = water_storage[t]
+        leaf_capacity = maximum_water_storage[t]
+        tair = tair_band[band[t]]
+
+        # Sunlight caught by the leaves; leaf_capacity / K_L is the leaf area per canopy area
+        caught_share = 1.0f0 - exp(-radiation_attenuation[t] * leaf_capacity / K_L)
+        shortwave = swdown[i] * caught_share
+        # Longwave from the sky and from below: the snowpack or, without one, the ground
+        has_snowpack = !isnan(snow_surface_temperature[t])
+        temperature_below = ifelse(has_snowpack, snow_surface_temperature[t], surface_temperature[i])
+        longwave = lwdown[i] + EMISSIVITY * SIGMA * (temperature_below + T_FREEZE)^4
+
+        # Solve one side of the canopy: half the radiation and twice the resistance.
+        # Snow smooths the canopy, which raises the resistance another 10 times
+        first_guess = min(tair, 0.0f0)
+        resistance = 2.0f0 * 10.0f0 * aerodynamic_resistance[t]
+        _, melt_energy, vapour = snow_surface_temp_nr(
+            first_guess, tair, 0.5f0 * shortwave, 0.5f0 * longwave, NEW_SNOW_ALB, psurf[i],
+            resistance, vp[i], 0.0f0  # last: no surface layer, so no thermal inertia
+        )
+        # Both sides together
+        melt_energy *= 2.0f0
+        vapour *= 2.0f0
+
+        if melt_energy > 0.0f0
+            # Melting, at 0 °C: the leaf water evaporates, the melt fills the leaves and the rest drips
+            vapour = min(vapour, leaf_water)
+            melt = min(melt_energy * DAY_SEC / LATICE, branch_snow)  # W/m² to mm in a day
+            drip = max(leaf_water - vapour + melt - leaf_capacity, 0.0f0)
+            water_storage[t] = leaf_water - vapour + melt - drip
+            snow_storage[t] = (branch_snow - melt) * cover
+            throughfall[t] += drip * cover
+        else
+            # Frozen: the leaf water freezes onto the branch snow, which sublimates
+            vapour = min(vapour, branch_snow + leaf_water)
+            water_storage[t] = 0.0f0
+            snow_storage[t] = (branch_snow + leaf_water - vapour) * cover
+        end
+        canopy_sublimation[t] = vapour * cover
+    end
+end
+
 # Computing the daily mass and energy balance of the snowpack tiles.
 @kernel inbounds = true function snow_dynamics_kernel!(
         # Snowpack state per tile (in/out)
@@ -235,10 +307,7 @@ end
     # 0. Precipitation Partitioning
     # --------------------------------------------------------------------------
     t_avg = t_band
-    MAX_SNOW_TEMP = 0.5f0
-    MIN_RAIN_TEMP = -0.5f0
-
-    rain_frac = clamp((t_avg - MIN_RAIN_TEMP) / max(MAX_SNOW_TEMP - MIN_RAIN_TEMP, 1.0f-6), 0.0f0, 1.0f0)
+    rain_frac = rain_fraction(t_avg)
     p_snow = tf_val * (1.0f0 - rain_frac)
     p_rain = tf_val * rain_frac
 
@@ -621,9 +690,22 @@ function update_snow!(model)
         vapor_pressure, wind_speed,
     ) = model.forcing_variables
     (; snow_band_area_fraction, annual_precipitation, latitude) = model.grid_parameters
-    (; vegetation_fraction) = model.vegetation_parameters
+    (; vegetation_fraction, canopy_coverage, radiation_attenuation) = model.vegetation_parameters
+    (; snow_storage, water_storage, canopy_sublimation, maximum_water_storage) = model.canopy_variables
+    (; aerodynamic_resistance) = model.surface_energy_variables
 
     doy = Int32(dayofyear(model.clock.time))
+
+    # The snow on the branches first, its drip falls on the snowpack
+    canopy_snow_kernel!(get_backend(snow_storage))(
+        snow_storage, water_storage, throughfall, canopy_sublimation,
+        maximum_water_storage, canopy_coverage, radiation_attenuation,
+        aerodynamic_resistance,
+        surface_temperature, model.surface_energy_variables.surface_temperature,  # of the snowpack, of the ground
+        band_air_temperature, shortwave_down, longwave_down, surface_pressure, vapor_pressure,
+        tiles.cell, tiles.band;
+        ndrange = size(snow_storage)
+    )
 
     # Snow kernel: partitions throughfall[b,v] per tile internally
     calculate_snow_dynamics!(
