@@ -1,3 +1,5 @@
+using .Constants: CANOPY_CLOSURE, CANOPY_VPDMINFACTOR, CANOPY_RSMAX
+
 """
 Share of the tile's vegetation buried under snow: the snow cover for low vegetation,
 0 for overstory (tall vegetation stays above the snow).
@@ -161,6 +163,23 @@ function update_canopy_evaporation!(model::Model)
     return nothing
 end
 
+"""
+Canopy resistance (s/m): `rmin` per leaf area, divided by stress factors between 0 and 1
+for dry soil (`soil_moisture_factor`), cold (`tair`, °C) and dry air (`vpd`, Pa), so it
+rises as they fall; multiplied by a sunlight factor of 1 or more (`net_short` against
+`radiation_limit`, W/m²); and capped at `CANOPY_RSMAX`.
+"""
+function canopy_resistance(rmin, lai, soil_moisture_factor, tair, vpd, net_short, radiation_limit)
+    sunlight_ratio = net_short / radiation_limit
+    sunlight_factor = (1.0f0 + sunlight_ratio) / (sunlight_ratio + rmin / CANOPY_RSMAX)
+    # Temperature factor (Wigmosta et al., 1994): 1 at 25 °C, 0 at 0 and 50 °C
+    t_factor = max(1.0f0 - ((tair - 25.0f0) / 25.0f0)^2, 1.0f-10)
+    vpd_factor = max(1.0f0 - vpd / CANOPY_CLOSURE, CANOPY_VPDMINFACTOR)
+    return min(
+        rmin / (lai * soil_moisture_factor * t_factor * vpd_factor) * sunlight_factor, CANOPY_RSMAX
+    )
+end
+
 @kernel inbounds = true function transpiration_kernel!(
         # Outputs
         transpiration_full,
@@ -176,6 +195,15 @@ end
         cv_gpu,
         f_n,
         AreaFract,
+        aerodynamic_resistance,
+        architectural_resistance,
+        minimum_resistance,
+        radiation_limit,
+        lai,
+        canopy_coverage,
+        albedo,
+        shortwave_gpu,  # per cell: incoming shortwave radiation [W/m²]
+        elevation,      # per cell [m]
         tair_gpu,    # per cell: air temperature [°C] (for Tfactor)
         vp_gpu,      # per cell: vapour pressure [kPa] (for VPDfactor)
         overstory,
@@ -195,6 +223,7 @@ end
         EPS = 1.0f-9
         ZERO = 0.0f0
         ONE = 1.0f0
+        (; G_COEFF, P_STD) = Constants
 
         # --- 1. SOIL STRESS (g1, g2) ---
         # Load Layer 1
@@ -228,8 +257,6 @@ end
         moist1_wet = W1 >= Wcr1
         moist2_wet = W2 >= Wcr2
 
-        g_sw_veg = ifelse(share_moist, ONE, clamp((f1 * g1 + f2 * g2) / (f1 + f2 + EPS), ZERO, ONE))
-
         # --- Canopy Wetness / Dry Time Factor ---
         ws = water_storage[t]
         max_ws = max_water_storage[t]
@@ -242,34 +269,48 @@ end
 
         dry_time_factor = ifelse(k == nveg, ONE, dry_time_factor)
 
-        # --- Jarvis temperature + VPD factor for transpiration ---
-        # Tfactor: reduces transpiration in cold/hot extremes (max=1 at T=25°C)
-        # VPDfactor: CANOPY_CLOSURE=13000 Pa. Using tair_grid for PE slope
-        # gives better transpiration distribution (95.3% in run49).
+        # --- Penman-Monteith with the canopy resistance ---
+        # Bare soil and vegetation without leaves do not transpire
+        lai_t = lai[t]
+        no_leaves = (k == nveg) | (lai_t == ZERO)
+
         tair_c_v = tair_gpu[i]
-        Tfactor_raw = 0.08f0 * tair_c_v - 0.0016f0 * tair_c_v * tair_c_v
-        Tfact = Tfactor_raw < 1.0f-10 ? 1.0f-10 : (Tfactor_raw > ONE ? ONE : Tfactor_raw)
-        svp_val_t = SVP_A * exp((SVP_B * tair_c_v) / (SVP_C + tair_c_v))  # kPa
-        vpd_pa_t = max(svp_val_t - vp_gpu[i], 0.0f0) * PA_PER_KPA  # Pa
-        raw_vpd_t = 1.0f0 - vpd_pa_t / 13000.0f0
-        VPDfact = raw_vpd_t < 0.7f0 ? 0.7f0 : (raw_vpd_t > ONE ? ONE : raw_vpd_t)
-        rc_factor = Tfact * VPDfact
+        rmin = minimum_resistance[t]
+        ra = aerodynamic_resistance[t]
+        slope = calculate_svp_slope(tair_c_v)
+        elev = elevation[i]
+        gamma = G_COEFF * P_STD * exp(-elev / calculate_scale_height(tair_c_v, elev)) /
+            calculate_latent_heat(tair_c_v)
+        # Penman-Monteith denominator: d0 + d1 * rc for canopy resistance rc
+        d0 = slope + gamma * (ONE + architectural_resistance[t] / ra)
+        d1 = gamma / ra
+        # pe was computed with rc = rmin / LAI; only the denominator changes with rc
+        pe_numerator = pe * (d0 + d1 * rmin / max(lai_t, 1.0f-6))
+
+        vpd = calculate_vpd(tair_c_v, vp_gpu[i])
+        net_short = (ONE - albedo[t]) * shortwave_gpu[i]
+        # Leaf area of the vegetated part of the tile
+        lai_local = lai_t / canopy_coverage[t]
+        rc_moist = canopy_resistance(rmin, lai_local, ONE, tair_c_v, vpd, net_short, radiation_limit[t])
+        rc1 = canopy_resistance(rmin, lai_local, g1, tair_c_v, vpd, net_short, radiation_limit[t])
+        rc2 = canopy_resistance(rmin, lai_local, g2, tair_c_v, vpd, net_short, radiation_limit[t])
+
+        # Moist root zone: one resistance without soil stress; dry: one per layer
+        weight1 = ifelse(g1 > ZERO, f1 * pe_numerator / (d0 + d1 * rc1), ZERO)
+        weight2 = ifelse(g2 > ZERO, f2 * pe_numerator / (d0 + d1 * rc2), ZERO)
+        demand = ifelse(share_moist, pe_numerator / (d0 + d1 * rc_moist), weight1 + weight2)
 
         # --- low vegetation under the snowpack does not transpire (as VIC); overstory is not buried ---
         buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
         # --- Transpiration Calculation ---
         # Output aggregation in io_writer sums trans_val directly (no extra Cv weight).
-        trans_val = clamp(cv * dry_time_factor * pe * g_sw_veg * rc_factor * (ONE - buried_frac), ZERO, Inf32)
+        trans_val = clamp(cv * dry_time_factor * demand * (ONE - buried_frac), ZERO, Inf32)
 
         # =========================================================
         # --- Layer Apportionment (E1, E2) without branching ---
         # =========================================================
         # If moisture is limited in one layer, roots can pull from another.
-
-        # Setup base root + moisture weights
-        weight1 = f1 * g1  # root fraction * moisture stress factor
-        weight2 = f2 * g2
         total_weight = weight1 + weight2 + EPS
 
         # Option A: Standard Weighted Apportionment
@@ -312,9 +353,9 @@ end
         e1_val = ifelse(share_moist, e1_shared_total, e1_weighted_demand)
         e2_val = ifelse(share_moist, e2_shared_total, e2_weighted_demand)
 
-        trans_val = ifelse(k == nveg, ZERO, trans_val)
-        e1_val = ifelse(k == nveg, ZERO, e1_val)
-        e2_val = ifelse(k == nveg, ZERO, e2_val)
+        trans_val = ifelse(no_leaves, ZERO, trans_val)
+        e1_val = ifelse(no_leaves, ZERO, e1_val)
+        e2_val = ifelse(no_leaves, ZERO, e2_val)
 
         # --- WRITE OUTPUTS ---
         transpiration_full[t] = trans_val
@@ -328,8 +369,12 @@ end
 
 function update_transpiration!(model::Model)
 
-    (; air_temperature, vapor_pressure) = model.forcing_variables
-    (; potential_evaporation) = model.surface_energy_variables
+    (; air_temperature, vapor_pressure, shortwave_down) = model.forcing_variables
+    (; potential_evaporation, aerodynamic_resistance) = model.surface_energy_variables
+    (;
+        lai, canopy_coverage, albedo, minimum_resistance, architectural_resistance, radiation_limit,
+    ) = model.vegetation_parameters
+    (; elevation) = model.grid_parameters
     (;
         water_storage, maximum_water_storage, transpiration,
         transpiration_layers, wet_fraction,
@@ -358,6 +403,15 @@ function update_transpiration!(model::Model)
         vegetation_fraction,
         wet_fraction,
         snow_band_area_fraction,
+        aerodynamic_resistance,
+        architectural_resistance,
+        minimum_resistance,
+        radiation_limit,
+        lai,
+        canopy_coverage,
+        albedo,
+        shortwave_down,
+        elevation,
         air_temperature,
         vapor_pressure,
         overstory,
