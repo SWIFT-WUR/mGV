@@ -22,7 +22,13 @@ have no edges or faces. `get_grid_x` and `get_grid_y` give the longitude and lat
 each cell. The cells are in the order of the input grid, with
 longitude varying fastest.
 
-Per-layer variables (names ending in `_layer_N`) have one value per cell as well.
+Per-layer variables (names ending in `_layer_N`) have one value per cell as well, except
+`soil__moisture~tile_layer_N`, which has one value per tile (their areas:
+`land_tile__area_fraction`). HYLA stores the soil water per tile, not per cell. `set_value`
+divides a soil moisture set per cell (`soil__moisture_layer_N`) over the tiles of the cell,
+and adds up a soil moisture set per tile to the cell. A coupled model (for example MODFLOW)
+that writes into these arrays directly must call `mGV.divide_moisture_over_tiles!(model)`
+after writing cell values, or `mGV.aggregate_soil!(model)` after writing tile values.
 
 Variables per snow band and vegetation type are only stored for the combinations that cover
 part of a cell: the tiles. A cell has a tile for every snow band with an area fraction above

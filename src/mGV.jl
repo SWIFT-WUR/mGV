@@ -130,7 +130,7 @@ function Model(config_file::AbstractString; backend = "auto")
 
     surface_energy_variables = SurfaceEnergyVariables(grid_dims, tile_dims)
     canopy_variables = CanopyVariables(tile_dims)
-    soil_variables = SoilVariables(grid_dims, soil_dims)
+    soil_variables = SoilVariables(grid_dims, soil_dims, ntiles(tiles))
     snow_variables = SnowVariables(ntiles(tiles), nbands(tiles))
     routing = config.enable_routing ?
         RoutingState(config, domain) : nothing
@@ -163,6 +163,8 @@ function Model(config_file::AbstractString; backend = "auto")
 
     @. soil_variables.moisture =
         clamp(soil_parameters.initial_moisture, 0.0f0, soil_parameters.maximum_moisture)
+    # Every tile starts with the moisture of its cell
+    soil_variables.tile_moisture .= soil_variables.moisture[tiles.cell, :]
 
     # Initialize soil column temperature using annual mean
     for layer in axes(soil_variables.temperature, 2)

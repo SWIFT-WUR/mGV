@@ -18,6 +18,7 @@ struct VegetationParameters{T <: AbstractVector, M <: AbstractMatrix}
     # Static
     root_fraction::M
     vegetation_fraction::T
+    tile_fraction::T  # share of the cell: vegetation fraction * area fraction of its snow band
     radiation_limit::T
     minimum_resistance::T
     architectural_resistance::T
@@ -186,9 +187,11 @@ function read_parameters(config::Cfg, domain::Domain)
         0,  # no month loaded yet
     )
 
+    tile_vegetation_fraction = to_tiles(tiles, vegetation_fraction)
     veg_params = VegetationParameters(
         readtiles(ds_params, config.input.names.root_fraction, 0.0),
-        to_tiles(tiles, vegetation_fraction),
+        tile_vegetation_fraction,
+        tile_vegetation_fraction .* grid_params.snow_band_area_fraction[tiles.band],
         readtiles(ds_params, config.input.names.radiation_limit, 0.0),
         readtiles(ds_params, config.input.names.minimum_resistance, 0.0),
         readtiles(ds_params, config.input.names.architectural_resistance, 0.0),

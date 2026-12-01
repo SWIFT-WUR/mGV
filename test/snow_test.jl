@@ -294,8 +294,6 @@ end
     @test water_is_kept(50, weather.precipitation, snowpack)
     # The ground is fully covered by snow: all water reaching the soil drains from the snowpack
     @test snowpack.soil_influx == snowpack.melt
-    # The band holds only this snowpack: the band's water to the soil is this snowpack's
-    @test snowpack.infiltration == snowpack.soil_influx
 end
 
 @testset "Refrozen water in the snowpack" begin

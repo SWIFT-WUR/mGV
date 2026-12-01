@@ -69,6 +69,8 @@ end
     dest = _zeros(sm_type, sm_size)
     BMI.get_value(model, sml3, dest)
     @test all(dest .== 0.0) # make sure all values in the model are now 0.0
+    # the soil water is stored per tile: the tiles of layer 3 are empty as well
+    @test all(iszero, model.soil_variables.tile_moisture[:, 3])
 
     BMI.update(model)
 

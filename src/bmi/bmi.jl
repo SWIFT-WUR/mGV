@@ -374,6 +374,10 @@ function BMI.set_value(model::Model, name::String, src)
     end
     mod_var = BMI.get_value_ptr(model, name)
     copyto!(mod_var, src)
+    # HYLA stores the soil water per tile: a cell value is divided over its tiles, tile values are added up to the cell
+    soil_name = first(split(name, "_layer_"))
+    soil_name == "soil__moisture" && divide_moisture_over_tiles!(model)
+    soil_name == "soil__moisture~tile" && aggregate_soil!(model)
     return nothing
 end
 
@@ -388,5 +392,9 @@ function BMI.set_value_at_indices(model::Model, name::String, inds::Vector{Int},
     end
     dest = BMI.get_value_ptr(model, name)
     dest[inds] = src
+    # HYLA stores the soil water per tile: a cell value is divided over its tiles, tile values are added up to the cell
+    soil_name = first(split(name, "_layer_"))
+    soil_name == "soil__moisture" && divide_moisture_over_tiles!(model)
+    soil_name == "soil__moisture~tile" && aggregate_soil!(model)
     return nothing
 end

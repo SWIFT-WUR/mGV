@@ -1,19 +1,17 @@
 @kernel inbounds = true function surface_runoff_kernel!(
         surface_runoff,
-        A_sat,
+        infiltration,
         soil_moisture,
         soil_moisture_max,
         b_i_grid,
-        throughfall,
-        cv_grid,
-        AreaFract,
-        cell_tiles,
-        band
+        soil_influx,
+        cell
     )
-    i = @index(Global, Linear)
+    t = @index(Global, Linear)
 
     # Boundary check
-    if i <= length(surface_runoff)
+    if t <= length(surface_runoff)
+        i = cell[t]
 
         # Constants
         eps = 1.0f-9
@@ -22,8 +20,8 @@
 
         # --- 1. Topsoil Moisture (Sum Layers 1 + 2) ---
         # Load directly from global memory to register
-        sm1 = soil_moisture[i, 1]
-        sm2 = soil_moisture[i, 2]
+        sm1 = soil_moisture[t, 1]
+        sm2 = soil_moisture[t, 2]
 
         max1 = soil_moisture_max[i, 1]
         max2 = soil_moisture_max[i, 2]
@@ -46,18 +44,8 @@
         term_ratio = max(one - ratio, zero)
         asat_val = one - fastpow(term_ratio, ex_param)
 
-        # Store A_sat
-        A_sat[i] = asat_val
-
-        # --- 4. Inflow Summation (Reduction) ---
-        # Sum the throughfall of the tiles of the cell -> Scalar Inflow
-        # We loop over the tiles manually to avoid allocating a reduction array
-        inflow_sum = zero
-        for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
-            val = throughfall[t] * cv_grid[t] * AreaFract[band[t]]
-            # Branchless NaN guard
-            inflow_sum += ifelse(isnan(val), zero, val)
-        end
+        # --- 4. Inflow: the water reaching the soil of the tile (NaN counts as none) ---
+        inflow = ifelse(isnan(soil_influx[t]), zero, soil_influx[t])
 
         # --- 5. Runoff Calculation ---
         # Max Infiltration: (1 + b) * W_max
@@ -76,55 +64,55 @@
         #   3. Additional runoff if infiltration exceeds soil capacity
         #
         # Variables:
-        #   inflow_sum:     Total water entering the soil
+        #   inflow:         Water reaching the soil of the tile
         #   i_0:            Current maximum available infiltration capacity
         #   max_infil:      Absolute maximum infiltration capacity before saturation
         max_infil_safe = max(max_infil, eps)
 
         # Calculate runoff if the soil becomes FULLY saturated during this timestep
-        runoff_full_sat = (inflow_sum - top_max) + top_sm
+        runoff_full_sat = (inflow - top_max) + top_sm
 
         # Calculate runoff if the soil is PARTIALLY saturated (follows non-linear ARNO curve)
-        basis = max(one - (i_0 + inflow_sum) / max_infil_safe, zero)
+        basis = max(one - (i_0 + inflow) / max_infil_safe, zero)
         runoff_partial_sat = runoff_full_sat + (top_max * fastpow(basis, one + b))
 
-        # Determine the physical state of the grid cell
-        state_no_inflow = inflow_sum <= eps
+        # Determine the physical state of the tile
+        state_no_inflow = inflow <= eps
         state_impervious = (!state_no_inflow) & (max_infil <= eps)
-        state_fully_saturated = (!state_no_inflow) & (!state_impervious) & ((i_0 + inflow_sum) > max_infil)
+        state_fully_saturated = (!state_no_inflow) & (!state_impervious) & ((i_0 + inflow) > max_infil)
 
         # Branchless selection of the correct runoff calculation
         # This replaces a slow 4-way if/elseif block, preventing warp divergence
         runoff = ifelse(
             state_no_inflow, zero,
             ifelse(
-                state_impervious, inflow_sum,
+                state_impervious, inflow,
                 ifelse(state_fully_saturated, runoff_full_sat, runoff_partial_sat)
             )
         )
 
         # Final Clamp
-        runoff = clamp(runoff, zero, inflow_sum)
+        runoff = clamp(runoff, zero, inflow)
 
         # Store Result
-        surface_runoff[i] = runoff
+        surface_runoff[t] = runoff
+        infiltration[t] = inflow - runoff
     end
 end
 
 function calculate_surface_runoff!(
-        surface_runoff, A_sat,
-        throughfall,
+        surface_runoff, infiltration,
+        soil_influx,
         soil_moisture, soil_moisture_max,
-        b_i, cv_grid, AreaFract, tiles::Tiles
+        b_i, tiles::Tiles
     )
 
     kernel_launcher! = surface_runoff_kernel!(get_backend(surface_runoff))
 
     kernel_launcher!(
-        surface_runoff, A_sat,
+        surface_runoff, infiltration,
         soil_moisture, soil_moisture_max,
-        b_i, throughfall, cv_grid, AreaFract,
-        tiles.cell_tiles, tiles.band;
+        b_i, soil_influx, tiles.cell;
         ndrange = length(surface_runoff)
     )
 
@@ -193,7 +181,7 @@ const INV_RUNOFF_SUBSTEPS = 1.0f0 / RUNOFF_SUBSTEPS
 """
     runoff_substep(state, fluxes, params)
 
-One runoff sub-step of `runoff_drainage_kernel!` for one cell: drain layer 1 into 2 and 2
+One runoff sub-step of `runoff_drainage_kernel!` for one tile: drain layer 1 into 2 and 2
 into 3 (Liang 1994) and take baseflow from layer 3, all from the moisture at the start of
 the sub-step, push excess moisture of layer 1 down, floor layers 2 and 3 at their residual
 moisture, and spill excess moisture of layers 2 and 3 upwards. Returns the new state.
@@ -280,110 +268,109 @@ parameters (see `runoff_drainage_kernel!`).
 end
 
 @kernel inbounds = true function runoff_drainage_kernel!(
-        soil_moisture,          # (ncells, 3)
-        subsurface_runoff,      # (ncells)
-        surface_runoff,         # (ncells)
-        interlayer_drainage,    # (ncells, 2)
-        surface_inflow,         # (ncells)
-        soil_evap,              # (ncells)
-        transpiration,          # (ncells, nlayer)
+        soil_moisture,          # (ntiles, 3)
+        subsurface_runoff,      # (ntiles)
+        surface_runoff,         # (ntiles)
+        interlayer_drainage,    # (ntiles, 2)
+        surface_inflow,         # (ntiles)
+        soil_evap,              # (ntiles)
+        transpiration,          # (ntiles, 2): uptake from the top two layers
         moisture_max,           # (ncells, 3)
         ksat,                   # (ncells, 3)
         resid_moisture,         # (ncells, 3)
         expt,                   # (ncells, 3)
-        Dsmax, Ds, Ws, c_expt   # (ncells) Arrays
+        Dsmax, Ds, Ws, c_expt,  # (ncells) Arrays
+        cell                    # (ntiles)
     )
-    i = @index(Global, Linear)
+    t = @index(Global, Linear)
 
-    # Boundary check
-    if i <= size(soil_moisture, 1)
+    i = cell[t]
 
-        tiny = 1.0f-9
-        zero = 0.0f0
-        one = 1.0f0
+    tiny = 1.0f-9
+    zero = 0.0f0
+    one = 1.0f0
 
-        # Load values for this cell (i)
-        max1, max2, max3 = moisture_max[i, 1], moisture_max[i, 2], moisture_max[i, 3]
-        res1, res2, res3 = resid_moisture[i, 1], resid_moisture[i, 2], resid_moisture[i, 3]
-        exp1, exp2 = expt[i, 1], expt[i, 2]
-        k1, k2 = ksat[i, 1], ksat[i, 2]
+    # Load values for the cell (i) of this tile (t)
+    max1, max2, max3 = moisture_max[i, 1], moisture_max[i, 2], moisture_max[i, 3]
+    res1, res2, res3 = resid_moisture[i, 1], resid_moisture[i, 2], resid_moisture[i, 3]
+    exp1, exp2 = expt[i, 1], expt[i, 2]
+    k1, k2 = ksat[i, 1], ksat[i, 2]
 
-        # Baseflow params
-        _Dsmax = Dsmax[i]
-        _Ds = Ds[i]
-        _Ws = Ws[i]
-        _c_expt = c_expt[i]
+    # Baseflow params
+    _Dsmax = Dsmax[i]
+    _Ds = Ds[i]
+    _Ws = Ws[i]
+    _c_expt = c_expt[i]
 
-        # Load state
-        sm1 = soil_moisture[i, 1]
-        sm2 = soil_moisture[i, 2]
-        sm3 = soil_moisture[i, 3]
+    # Load state
+    sm1 = soil_moisture[t, 1]
+    sm2 = soil_moisture[t, 2]
+    sm3 = soil_moisture[t, 3]
 
-        # Transpiration handling
-        n_trans_layers = size(transpiration, 2)
-        t1 = transpiration[i, 1]
-        t2 = (n_trans_layers >= 2) ? transpiration[i, 2] : zero
-        t3 = (n_trans_layers >= 3) ? transpiration[i, 3] : zero
+    # Transpiration handling
+    n_trans_layers = size(transpiration, 2)
+    t1 = transpiration[t, 1]
+    t2 = (n_trans_layers >= 2) ? transpiration[t, 2] : zero
+    t3 = (n_trans_layers >= 3) ? transpiration[t, 3] : zero
 
-        inflow = surface_inflow[i]
-        evap = soil_evap[i]
+    inflow = surface_inflow[t]
+    evap = soil_evap[t]
 
-        # Fluxes per sub-step (see `RUNOFF_SUBSTEPS`)
-        fluxes = (
-            inflow = inflow * INV_RUNOFF_SUBSTEPS,
-            evap = evap * INV_RUNOFF_SUBSTEPS,
-            t1 = t1 * INV_RUNOFF_SUBSTEPS,
-            t2 = t2 * INV_RUNOFF_SUBSTEPS,
-            t3 = t3 * INV_RUNOFF_SUBSTEPS,
-        )
-        params = (;
-            max1, max2, max3, res1, res2, res3, k1, k2, exp1, exp2,
-            Dsmax = _Dsmax, Ds = _Ds, Ws = _Ws, c_expt = _c_expt,
-        )
+    # Fluxes per sub-step (see `RUNOFF_SUBSTEPS`)
+    fluxes = (
+        inflow = inflow * INV_RUNOFF_SUBSTEPS,
+        evap = evap * INV_RUNOFF_SUBSTEPS,
+        t1 = t1 * INV_RUNOFF_SUBSTEPS,
+        t2 = t2 * INV_RUNOFF_SUBSTEPS,
+        t3 = t3 * INV_RUNOFF_SUBSTEPS,
+    )
+    params = (;
+        max1, max2, max3, res1, res2, res3, k1, k2, exp1, exp2,
+        Dsmax = _Dsmax, Ds = _Ds, Ws = _Ws, c_expt = _c_expt,
+    )
 
-        # Sub-steps, unrolled on the CPU backend (see `foldsteps`). The closure only
-        # forwards, so that it can't box variables of the kernel by assigning them.
-        init = (sm1, sm2, sm3, zero, zero, zero, zero)
-        state = foldsteps(init, Val(RUNOFF_SUBSTEPS)) do _, s
-            @inline
-            runoff_substep(s, fluxes, params)
-        end
-        sm1, sm2, sm3, tot_spill_1, tot_drain_1, tot_drain_2, tot_baseflow = state
-
-        surface_runoff[i] += tot_spill_1
-
-        sm1_new = sm1
-        sm2_new = sm2
-        sm3_new = sm3
-        drain_1 = tot_drain_1
-        drain_2 = tot_drain_2
-        runoff_val = tot_baseflow
-
-        if sm3_new < res3
-            shortage = res3 - sm3_new
-            runoff_val -= shortage
-            sm3_new = res3
-        end
-
-        runoff_val = max(runoff_val, zero)
-
-        # ==================== WRITE BACK ====================
-        soil_moisture[i, 1] = sm1_new
-        soil_moisture[i, 2] = sm2_new
-        soil_moisture[i, 3] = sm3_new
-
-        interlayer_drainage[i, 1] = drain_1
-        interlayer_drainage[i, 2] = drain_2
-
-        subsurface_runoff[i] = runoff_val
+    # Sub-steps, unrolled on the CPU backend (see `foldsteps`). The closure only
+    # forwards, so that it can't box variables of the kernel by assigning them.
+    init = (sm1, sm2, sm3, zero, zero, zero, zero)
+    state = foldsteps(init, Val(RUNOFF_SUBSTEPS)) do _, s
+        @inline
+        runoff_substep(s, fluxes, params)
     end
+    sm1, sm2, sm3, tot_spill_1, tot_drain_1, tot_drain_2, tot_baseflow = state
+
+    surface_runoff[t] += tot_spill_1
+
+    sm1_new = sm1
+    sm2_new = sm2
+    sm3_new = sm3
+    drain_1 = tot_drain_1
+    drain_2 = tot_drain_2
+    runoff_val = tot_baseflow
+
+    if sm3_new < res3
+        shortage = res3 - sm3_new
+        runoff_val -= shortage
+        sm3_new = res3
+    end
+
+    runoff_val = max(runoff_val, zero)
+
+    # ==================== WRITE BACK ====================
+    soil_moisture[t, 1] = sm1_new
+    soil_moisture[t, 2] = sm2_new
+    soil_moisture[t, 3] = sm3_new
+
+    interlayer_drainage[t, 1] = drain_1
+    interlayer_drainage[t, 2] = drain_2
+
+    subsurface_runoff[t] = runoff_val
 end
 
 function solve_runoff_and_drainage!(
         soil_moisture, subsurface_runoff, surface_runoff, interlayer_drainage,
         surface_inflow, soil_evaporation, transpiration,
         soil_moisture_max, ksat, residual_moisture, expt,
-        Dsmax, Ds, Ws, c_expt
+        Dsmax, Ds, Ws, c_expt, tiles::Tiles
     )
     kernel_launcher! = runoff_drainage_kernel!(get_backend(soil_moisture))
 
@@ -391,49 +378,8 @@ function solve_runoff_and_drainage!(
         soil_moisture, subsurface_runoff, surface_runoff, interlayer_drainage,
         surface_inflow, soil_evaporation, transpiration,
         soil_moisture_max, ksat, residual_moisture, expt,
-        Dsmax, Ds, Ws, c_expt;
+        Dsmax, Ds, Ws, c_expt, tiles.cell;
         ndrange = length(surface_inflow)
-    )
-
-    return nothing
-end
-
-@kernel inbounds = true function infiltration_kernel!(
-        infiltration, throughfall, surface_runoff, cv_grid, area_fraction, cell_tiles, band
-    )
-    i = @index(Global, Linear)
-
-    if i <= length(infiltration)
-
-        # 1. Initialize accumulator locally
-        acc = -surface_runoff[i]
-
-        # 2. Integrate all tiles (vegetation types and snow bands) of the cell.
-        for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
-            val = (
-                throughfall[t] *
-                    cv_grid[t] *
-                    area_fraction[band[t]]
-            )
-            acc += ifelse(isnan(val), 0.0f0, val)
-        end
-
-        # 3. Write result
-        infiltration[i] = acc
-    end
-end
-
-function calculate_infiltration!(
-        infiltration, throughfall, surface_runoff, cv_grid, area_fraction, tiles::Tiles
-    )
-
-    kernel! = infiltration_kernel!(get_backend(infiltration))
-
-    # Launch kernel
-    kernel!(
-        infiltration, throughfall, surface_runoff, cv_grid, area_fraction,
-        tiles.cell_tiles, tiles.band;
-        ndrange = length(infiltration)
     )
 
     return nothing
