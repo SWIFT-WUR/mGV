@@ -84,7 +84,7 @@ function current_month_buffer(monthly_field::AbstractMatrix)
 end
 
 """
-    load_monthly_parameters!(veg_params, monthly, current_month)
+    load_monthly_parameters!(veg_params, monthly, current_month, water_storage)
 
 Copy `current_month`'s slice of every monthly vegetation parameter into the
 single-month buffers held by `veg_params`. Returns immediately when the month
@@ -95,14 +95,19 @@ function load_monthly_parameters!(
         veg_params::VegetationParameters,
         monthly::MonthlyVegetationParameters,
         current_month::Integer,
+        water_storage::AbstractVector,
     )
     current_month == monthly.loaded_month && return nothing
+    # Leaf water is per canopy area: keep the water per tile area when the cover changes
+    c = veg_params.canopy_coverage
+    water_storage .*= c
 
     copy_month!(veg_params.displacement_height, monthly.displacement_height, current_month)
     copy_month!(veg_params.roughness_length, monthly.roughness_length, current_month)
     copy_month!(veg_params.lai, monthly.lai, current_month)
     copy_month!(veg_params.albedo, monthly.albedo, current_month)
     copy_month!(veg_params.canopy_coverage, monthly.canopy_coverage, current_month)
+    water_storage ./= c
 
     monthly.loaded_month = current_month
     return nothing

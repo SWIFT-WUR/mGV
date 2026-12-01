@@ -221,7 +221,7 @@ end
         fn_val = f_n[t]
         pe = potential_evaporation[t]
 
-        term_inner = clamp((ws / max(cv, EPS)) / max(max_ws, EPS), ZERO, ONE)
+        term_inner = clamp(ws / max(max_ws, EPS), ZERO, ONE)
         dry_time_factor = clamp(ONE - fn_val * fastpow(term_inner, 2.0f0 / 3.0f0), ZERO, ONE)
 
         dry_time_factor = ifelse(k == nveg, ONE, dry_time_factor)
