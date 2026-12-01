@@ -166,7 +166,7 @@ end
         soil_evap,
         @Const(soil_moisture), @Const(soil_moisture_max), @Const(residual_moisture),
         @Const(potential_evaporation), @Const(b_infilt),
-        @Const(cv), @Const(coverage), @Const(AreaFract),
+        @Const(cv), @Const(coverage), @Const(AreaFract), @Const(snow_coverage),
         @Const(cell_tiles), @Const(band)
     )
     i = @index(Global, Linear)
@@ -186,6 +186,8 @@ end
         pe = potential_evaporation[t]
         esoil = is_saturated ? pe : pe * beta_asp
         esoil = esoil * (1.0f0 - coverage[t]) * (cv[t] * AreaFract[band[t]])
+        # Snow seals the soil from the air
+        esoil *= 1.0f0 - snow_coverage[t]
 
         # Cap at Available Moisture
         acc += clamp(esoil, 0.0f0, avail)
@@ -196,14 +198,14 @@ end
 function calculate_soil_evaporation!(
         soil_evap,
         soil_moisture, soil_moisture_max, potential_evaporation,
-        b_infilt_gpu, cv_gpu, coverage_gpu, residual_moisture, AreaFract_gpu, tiles::Tiles
+        b_infilt_gpu, cv_gpu, coverage_gpu, residual_moisture, AreaFract_gpu, snow_coverage, tiles::Tiles
     )
     # pe passed in is Step 2 (snow-blended) PE which captures snow energy effects.
     soil_evaporation_kernel!(get_backend(soil_evap))(
         soil_evap,
         soil_moisture, soil_moisture_max, residual_moisture,
         potential_evaporation, b_infilt_gpu,
-        cv_gpu, coverage_gpu, AreaFract_gpu,
+        cv_gpu, coverage_gpu, AreaFract_gpu, snow_coverage,
         tiles.cell_tiles, tiles.band;
         ndrange = size(soil_evap)
     )
@@ -247,11 +249,12 @@ function update_soil!(model)
     (; snow_band_area_fraction) = model.grid_parameters
     (; throughfall, transpiration_layers) = model.canopy_variables
     (; tiles) = model
+    snow_coverage = model.snow_variables.coverage
 
     calculate_soil_evaporation!(
         evaporation, moisture, maximum_moisture, soil_potential_evaporation,  # Step 2 (snow-blended) PE
         nijssen_infilt_b, vegetation_fraction, canopy_coverage, residual_moisture, snow_band_area_fraction,
-        tiles
+        snow_coverage, tiles
     )
 
     calculate_surface_runoff!(
