@@ -172,15 +172,15 @@ end
 @testset "Soil evaporation under snow (kernel)" begin
     # One cell, one band, three tiles with the same soil and vegetation.
     # The top layer is saturated, so the ARNO beta drops out and esoil = pe.
-    sm      = fill(30.0f0, 1, 3)    # top-layer moisture = max -> saturated
-    sm_max  = fill(30.0f0, 1, 3)
-    resid   = fill(2.0f0, 1, 3)
+    sm = fill(30.0f0, 1, 3)    # top-layer moisture = max -> saturated
+    sm_max = fill(30.0f0, 1, 3)
+    resid = fill(2.0f0, 1, 3)
     b_infilt = [0.3f0]
-    pe      = fill(2.0f0, 3)        # potential evaporation per tile [mm]
-    cv      = fill(1.0f0 / 3, 3)    # vegetation fraction per tile
-    c       = fill(0.25f0, 3)       # canopy coverage
-    area    = [1.0f0]               # band area fraction
-    band    = Int32[1, 1, 1]
+    pe = fill(2.0f0, 3)        # potential evaporation per tile [mm]
+    cv = fill(1.0f0 / 3, 3)    # vegetation fraction per tile
+    c = fill(0.25f0, 3)       # canopy coverage
+    area = [1.0f0]               # band area fraction
+    band = Int32[1, 1, 1]
     cell_tiles = Int32[1, 4]        # cell 1 owns tiles 1:3
 
     function run(snow)
