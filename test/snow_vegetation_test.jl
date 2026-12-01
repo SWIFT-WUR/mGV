@@ -168,3 +168,33 @@ end
         rm(cfg)
     end
 end
+
+@testset "Soil evaporation under snow (kernel)" begin
+    # One cell, one band, three tiles with the same soil and vegetation.
+    # The top layer is saturated, so the ARNO beta drops out and esoil = pe.
+    sm      = fill(30.0f0, 1, 3)    # top-layer moisture = max -> saturated
+    sm_max  = fill(30.0f0, 1, 3)
+    resid   = fill(2.0f0, 1, 3)
+    b_infilt = [0.3f0]
+    pe      = fill(2.0f0, 3)        # potential evaporation per tile [mm]
+    cv      = fill(1.0f0 / 3, 3)    # vegetation fraction per tile
+    c       = fill(0.25f0, 3)       # canopy coverage
+    area    = [1.0f0]               # band area fraction
+    band    = Int32[1, 1, 1]
+    cell_tiles = Int32[1, 4]        # cell 1 owns tiles 1:3
+
+    function run(snow)
+        out = zeros(Float32, 1)
+        mGV.soil_evaporation_kernel!(CPU())(
+            out, sm, sm_max, resid, pe, b_infilt, cv, c, area, snow,
+            cell_tiles, band; ndrange = 1
+        )
+        return out[1]
+    end
+
+    per_tile = 2.0f0 * (1 - 0.25f0) * (1.0f0 / 3)   # pe * (1 - c) * cv * area = 0.5
+
+    @test run(zeros(Float32, 3)) ≈ 3 * per_tile     # no snow anywhere
+    @test run(Float32[0, 1, 0]) ≈ 2 * per_tile      # only the buried tile drops out
+    @test run(ones(Float32, 3)) == 0                # all buried: no soil evaporation
+end
