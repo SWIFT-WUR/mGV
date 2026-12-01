@@ -40,6 +40,7 @@ end
     #  (static)
     root_fraction::String = "root_fract"
     vegetation_fraction::String = "Cv"
+    radiation_limit::String = "RGL"
     minimum_resistance::String = "rmin"
     architectural_resistance::String = "rarc"
     overstory::String = "overstory"
