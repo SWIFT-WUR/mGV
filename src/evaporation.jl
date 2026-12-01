@@ -39,7 +39,8 @@ function canopy_evap_physics(
     #
     #   canopy_evap_star: Calculates the potential canopy evaporation scaled non-linearly
     #                     (to the 2/3rds power) based on how much water is currently present.
-    Wratio = clamp(ws / max(max_ws, 1.0f-6), 0.0f0, 1.0f0)
+    # Leaves that can hold no water have none to evaporate
+    Wratio = max_ws > 0.0f0 ? clamp(ws / max_ws, 0.0f0, 1.0f0) : 0.0f0
     ra_ratio = ra / max(ra + rarc, 1.0f-6)
 
     canopy_evap_star = fastpow(Wratio, 2.0f0 / 3.0f0) * E_p_wet * ra_ratio
