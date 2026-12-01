@@ -141,25 +141,22 @@ end
 function calculate_interlayer_drainage(Ksat, current_moist, max_moist, resid_moist, expt)
     EPS = 1.0f-6  # limit eps to 1e-6 as
 
-    m = max(expt, 3.001f0)
-
     W_m = max(max_moist - resid_moist, EPS)
     W_a = max(current_moist - resid_moist, 0.0f0)
 
     F = clamp((W_a / W_m), 0.0f0, 1.0f0)
 
-    # F^(1-m) computed as exp((1-m)*log F) so the exponent can be clamped
-    #  before overflow, not after.
-    exponent = (1.0f0 - m) * log(F)
-    if exponent > 80.0f0  # term 1 will be too large to compute; interlayer drainage is 0
+    # F^(1-expt) computed as exp(power), so it can be checked before it overflows
+    power = (1.0f0 - expt) * log(F)
+    if power > 80.0f0  # exp(power) would overflow Float32; a layer this dry does not drain
         return 0.0f0
     end
 
-    term1 = exp(exponent)
-    term2 = (Ksat / W_m) * (1.0f0 - m)
+    term1 = exp(power)
+    term2 = (Ksat / W_m) * (1.0f0 - expt)
 
     inner = max(term1 - term2, EPS)
-    W_new = W_m * fastpow(inner, 1.0f0 / (1.0f0 - m))
+    W_new = W_m * fastpow(inner, 1.0f0 / (1.0f0 - expt))
 
     Q12 = W_a - W_new
     return clamp(Q12, 0.0f0, W_a)
