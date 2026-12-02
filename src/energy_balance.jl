@@ -46,10 +46,10 @@ end
 """
 Function containing the aerodynamic resistance computation of a single tile.
 """
-function aerodynamic_kernel(z0, d0, tsurf, tair, wind, Z2, Kt, gt, Tf, Ric, z_floor, d_floor, w_floor, L2_min, ra_min, ra_max)
+function aerodynamic_kernel(z0, d0, tsurf, tair, wind, wind_height, Kt, gt, Tf, Ric, z_floor, d_floor, w_floor, L2_min, ra_min, ra_max)
     # 1. Roughness & Effective Height
     rough = max(z0, z_floor)
-    d_eff = max(Z2 - d0, d_floor)
+    d_eff = max(wind_height - d0, d_floor)
 
     # 2. Log-law terms
     ratio = clamp(d_eff / rough, 1.0f-6, 1.0f6)
@@ -81,15 +81,15 @@ end
 """
 Aerodynamic resistance (s/m) of tall vegetation: the wind follows a log profile above the
 canopy and decays exponentially within it. The wind forcing is taken at its measurement
-height `Z2` above the canopy (above displacement height + roughness length), not above the
+height `WIND_HEIGHT` above the canopy (above displacement height + roughness length), not above the
 ground.
 """
 function overstory_resistance(roughness, displacement, wind_attenuation, wind)
-    (; Z2, VON_KARMAN, DISPLACEMENT_HEIGHT_RATIO) = Constants
+    (; WIND_HEIGHT, VON_KARMAN, DISPLACEMENT_HEIGHT_RATIO) = Constants
     canopy_height = displacement / DISPLACEMENT_HEIGHT_RATIO
     # The rough layer reaches above the canopy by half the distance from the displacement height to the top
     rough_layer_top = 1.5f0 * canopy_height - 0.5f0 * displacement
-    forcing_height = Z2 + roughness  # of the wind forcing, above the displacement height
+    forcing_height = WIND_HEIGHT + roughness  # of the wind forcing, above the displacement height
     ra = log(forcing_height / roughness) / VON_KARMAN^2 * (
         canopy_height / (wind_attenuation * (rough_layer_top - displacement)) *
             (exp(wind_attenuation * (1.0f0 - (displacement + roughness) / canopy_height)) - 1.0f0) +  # within the canopy
@@ -106,7 +106,7 @@ end
         @Const(surface_temperature), @Const(air_temperature), @Const(wind_speed),
         @Const(cell), @Const(veg), nveg
     )
-    (; Z2, VON_KARMAN, G, T_FREEZE, RI_CR) = Constants
+    (; WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR) = Constants
     t = @index(Global, Linear)
     i = cell[t]
 
@@ -135,7 +135,7 @@ end
             surface_temperature[i],
             air_temperature[i],
             wind_speed[i],
-            Z2, VON_KARMAN, G, T_FREEZE, RI_CR,
+            WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
             z_floor, d_floor, w_floor, L2_min, ra_min, ra_max
         )
     end
