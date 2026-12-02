@@ -6,6 +6,7 @@ using Configurations
 using TOML
 
 import ..output_variables
+using ..Constants: CANOPY_CLOSURE
 
 
 @option "paths" struct InputPaths
@@ -102,6 +103,11 @@ end
     external_groundwater_routing::Bool = false
 end
 
+@option "physics" struct PhysicsCfg
+    # Vapour pressure deficit at which the stomata close [Pa]
+    canopy_closure::Float32 = CANOPY_CLOSURE
+end
+
 @option "config" struct Cfg
     enable_routing::Bool = true
     lat_var::String = "lat"
@@ -114,6 +120,7 @@ end
     input::InputCfg
     output::OutputCfg
     API::APISection = APISection()
+    physics::PhysicsCfg = PhysicsCfg()
 end
 
 """

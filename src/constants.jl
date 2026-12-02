@@ -72,7 +72,7 @@ PhysConsts = (;
     BULK_DENS_ORG::Float32 = 0.0
     SOIL_DENS_ORG::Float32 = 0.0
 
-    # Canopy resistance constants
+    # Canopy resistance constants; CANOPY_CLOSURE is the default of the [physics] setting canopy_closure
     CANOPY_CLOSURE::Float32 = 4000.0     # Vapour pressure deficit at which the stomata close (Pa)
     CANOPY_VPDMINFACTOR::Float32 = 0.1   # Smallest dry air factor [-]
     CANOPY_RSMAX::Float32 = 5000.0       # Largest canopy resistance (s/m)

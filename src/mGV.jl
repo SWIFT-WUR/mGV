@@ -19,11 +19,11 @@ using OrderedCollections: OrderedDict
 include("bmi/units.jl")
 include("bmi/metadata.jl")
 include("bmi/standard_name.jl")
+include("constants.jl")
+using .Constants: PhysConsts, SimConsts, SnowConsts
 include("config.jl")
 using .Config: load_config, Cfg
 include("backend_setup.jl")
-include("constants.jl")
-using .Constants: PhysConsts, SimConsts, SnowConsts
 
 include("domain.jl")
 include("parameters.jl")
