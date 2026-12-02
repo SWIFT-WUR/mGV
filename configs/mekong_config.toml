@@ -26,6 +26,10 @@ surface_pressure_file = "../input_data/mekong/forcing/psurf/psurf_WFDE5_v2.0_5ar
 [input.names]
 
 
+[physics]
+# Vapour pressure deficit at which the stomata close (Pa); this is the default
+# canopy_closure = 4000.0
+
 [API]
 # set the following to `true` to manually solve subsurface routing via BMI
 #  with a groundwater model (e.g. MODFLOW).
