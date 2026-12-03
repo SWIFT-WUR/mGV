@@ -194,8 +194,9 @@ const INV_RUNOFF_SUBSTEPS = 1.0f0 / RUNOFF_SUBSTEPS
     runoff_substep(state, fluxes, params)
 
 One runoff sub-step of `runoff_drainage_kernel!` for one cell: drain layer 1 into 2 and 2
-into 3 (Liang 1994), take baseflow from layer 3, floor layers 2 and 3 at their residual
-moisture, and spill excess moisture upwards. Returns the new state.
+into 3 (Liang 1994) and take baseflow from layer 3, all from the moisture at the start of
+the sub-step, push excess moisture of layer 1 down, floor layers 2 and 3 at their residual
+moisture, and spill excess moisture of layers 2 and 3 upwards. Returns the new state.
 
 `state` is `(sm1, sm2, sm3, tot_spill_1, tot_drain_1, tot_drain_2, tot_baseflow)`: the
 moisture of the 3 layers, and the spill out of layer 1, the drainage out of layers 1 and 2,
@@ -210,17 +211,25 @@ parameters (see `runoff_drainage_kernel!`).
     t1_sub, t2_sub, t3_sub = fluxes.t1, fluxes.t2, fluxes.t3
     zero = 0.0f0
 
+    # Water arriving in this sub-step only drains in the next one
+    dpot_1 = calculate_interlayer_drainage(k1 * INV_RUNOFF_SUBSTEPS, sm1 - evap_sub - t1_sub, max1, res1, exp1)
+    dpot_2 = calculate_interlayer_drainage(k2 * INV_RUNOFF_SUBSTEPS, sm2 - t2_sub, max2, res2, exp2)
+    base_pot = calculate_baseflow(sm3, res3, max3, Dsmax, Ds, Ws, c_expt)
+
     # ==================== LAYER 1 ====================
     eff_sm1 = max(sm1 + inflow_sub - evap_sub - t1_sub, zero)
-    dpot_1 = calculate_interlayer_drainage(k1 * INV_RUNOFF_SUBSTEPS, eff_sm1, max1, res1, exp1)
     # Bound drainage dynamically across the fractional scalar
     d_1 = min(dpot_1, max(eff_sm1 - res1, zero))
 
     sm1 = sm1 + inflow_sub - (evap_sub + t1_sub) - d_1
 
+    # Infiltrated water above the top layer's maximum seeps on down
+    excess_1 = max(sm1 - max1, zero)
+    sm1 -= excess_1
+    d_1 += excess_1
+
     # ==================== LAYER 2 ====================
     eff_sm2 = max(sm2 + d_1 - t2_sub, zero)
-    dpot_2 = calculate_interlayer_drainage(k2 * INV_RUNOFF_SUBSTEPS, eff_sm2, max2, res2, exp2)
     d_2 = min(dpot_2, max(eff_sm2 - res2, zero))
 
     sm2 = sm2 + d_1 - t2_sub - d_2
@@ -236,7 +245,6 @@ parameters (see `runoff_drainage_kernel!`).
 
     # ==================== LAYER 3 ====================
     sm3_avail = max(sm3 + d_2 - t3_sub, zero)
-    base_pot = calculate_baseflow(sm3_avail, res3, max3, Dsmax, Ds, Ws, c_expt)
     b = min(base_pot * INV_RUNOFF_SUBSTEPS, max(sm3_avail - res3, zero))
 
     sm3 = sm3 + d_2 - t3_sub - b
