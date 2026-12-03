@@ -25,3 +25,7 @@ surface_pressure_file = "../input_data/indus/forcing/psurf/psurf_daily_GFDL-ESM4
 precipitation = "pr"
 air_temperature = "tas"
 wind_speed = "wind10"
+
+[physics]
+# Vapour pressure deficit at which the stomata close (Pa); this is the default
+# canopy_closure = 4000.0
