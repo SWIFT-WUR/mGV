@@ -20,6 +20,7 @@ struct VegetationParameters{T <: AbstractVector, M <: AbstractMatrix}
     vegetation_fraction::T
     minimum_resistance::T
     architectural_resistance::T
+    overstory::T                 # 1 = tall vegetation above the snow, 0 = can be buried
     # Active monthly values
     displacement_height::T
     roughness_length::T
@@ -182,6 +183,7 @@ function read_parameters(config::Cfg, domain::Domain)
         to_tiles(tiles, vegetation_fraction),
         readtiles(ds_params, config.input.names.minimum_resistance, 0.0),
         readtiles(ds_params, config.input.names.architectural_resistance, 0.0),
+        readtiles(ds_params, config.input.names.overstory, 0.0),
         current_month_buffer(monthly_veg_params.displacement_height),
         current_month_buffer(monthly_veg_params.roughness_length),
         current_month_buffer(monthly_veg_params.lai),
@@ -228,5 +230,7 @@ function read_parameters(config::Cfg, domain::Domain)
         readcells(ds_params, config.input.names.baseflow_curve_exp, 0.0)
     )
     close_param_source(ds_params)
+    # expt = 3 + 2/lambda with lambda > 0 (Brooks-Corey), so it should be above 3
+    all(>(3), soil_params.campbell_n) || error("Soil exponent `$(config.input.names.campbell_n)` must be above 3 in every grid cell and soil layer")
     return grid_params, veg_params, soil_params, monthly_veg_params, tiles
 end
