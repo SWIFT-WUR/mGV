@@ -10,6 +10,7 @@ struct SnowVariables{T <: AbstractVector, I <: AbstractVector, V <: AbstractVect
     coverage::T
     melt::T               # snowmelt only (VIC OUT_SNOW_MELT)
     soil_influx::T        # water reaching the soil: pack drainage + rain on bare ground (VIC ppt)
+    sublimation::T        # mm/day, negative for deposition
     last_snow::I          # days since last snowfall
     cold_content::T       # J/m² surface layer cold content
     pack_cold_content::T  # J/m² pack layer cold content (2-layer)
@@ -38,6 +39,7 @@ function SnowVariables(ntiles, nbands)
     band_dims = (nbands,)  # aggregations over vegetation tiles
 
     return SnowVariables(
+        zeros(Float32, snow_dims),
         zeros(Float32, snow_dims),
         zeros(Float32, snow_dims),
         zeros(Float32, snow_dims),
@@ -90,27 +92,28 @@ end
 
     # Vapour pressure: cap EactAir at es(Ta) to match VPD=0 condensation suppression
     EactAir_raw = clamp(vp_air * 1.0f3, 0.0f0, 15.0f3)
-    es_Ta = 611.0f0 * exp(17.27f0 * Ta / max(237.3f0 + Ta, 1.0f0))
+    es_Ta = SVP_A * PA_PER_KPA * exp(SVP_B * Ta / max(SVP_C + Ta, 1.0f0))
     EactAir = min(EactAir_raw, es_Ta)  # [Pa]
 
     # 3. Latent Heat Parameters
-    L_sub = 2.845f6   # Latent heat of sublimation [J/kg]
-    Ls_Ra = rho_air * L_sub / max(ra, 1.0f0) * 0.622f0 / ps_eff  # [W/m²/Pa]
-    es0 = 611.0f0     # Saturation vapor pressure at 0°C [Pa]
-    LE_sub_0 = Ls_Ra * (es0 - EactAir)   # Latent energy at Ts=0°C (for melt energy)
+    Ls_Ra = rho_air * LAT_SUB / max(ra, 1.0f0) * 0.622f0 / ps_eff  # [W/m²/Pa]
+    es0 = SVP_A * PA_PER_KPA   # Saturation vapor pressure at 0°C [Pa]
+    # At 0 °C the surface is wet and exchanges vapour with liquid water (heat of vaporization);
+    # below 0 °C it exchanges vapour with ice (heat of sublimation)
+    LE_0 = Ls_Ra * LAT_VAP / LAT_SUB * (es0 - EactAir)   # Latent energy at Ts=0°C (for melt energy)
 
     # 4. Energy Balance Formulation
     # Base RHS without LE term (LE will be in the residual):
     rhs_base = sw_net + lw_in + ha * Ta   # SW_net + LW_in + H_sens(Ta) [W/m²]
 
     # Melt energy is computed at Ts=0 using LE0 (standard convention)
-    rhs_melt = rhs_base - LE_sub_0
+    rhs_melt = rhs_base - LE_0
 
     # Longwave emission coefficient: SIGMA * epsilon_snow
     sig_eps = SIGMA * 0.97f0   # param.EMISS_SNOW = 0.97
 
     # 5. Newton-Raphson Solver
-    # f(ts) = LW_out(ts) + h_sens(ts,Ta) - LE(min(ts,0)) - rhs_base = 0
+    # f(ts) = LW_out(ts) + h_sens(ts,Ta) + LE(min(ts,0)) - rhs_base = 0
     # 12 iterations, unrolled on the CPU backend (see `foldsteps`)
     ts = foldsteps(tsurf_init, Val(12)) do iteration, ts
         @inline
@@ -120,14 +123,14 @@ end
 
         # Compute LE at capped surface temp (snow surface can't be > 0°C)
         ts_cap = min(ts, 0.0f0)
-        es_ts_cap = es0 * exp(21.87f0 * ts_cap / max(265.5f0 + ts_cap, 1.0f0))
-        le_ts = Ls_Ra * max(es_ts_cap - EactAir, 0.0f0)
+        es_ts_cap = es0 * exp(SVP_ICE_B * ts_cap / max(SVP_ICE_C + ts_cap, 1.0f0))
+        le_ts = Ls_Ra * (es_ts_cap - EactAir)
 
-        # Objective function and derivative
-        f_val = lw_out + h_sens - le_ts - rhs_base
-        dles_dts = 21.87f0 * es_ts_cap / max(265.5f0 + ts_cap, 1.0f0)
+        # Objective function and derivative; sublimation takes energy from the surface
+        f_val = lw_out + h_sens + le_ts - rhs_base
+        dles_dts = SVP_ICE_B * es_ts_cap / max(SVP_ICE_C + ts_cap, 1.0f0)
         dle_dts = ifelse(ts < 0.0f0, Ls_Ra * dles_dts, 0.0f0)
-        df_val = 4.0f0 * sig_eps * @fastmath(Ts_K^3) + ha - dle_dts
+        df_val = 4.0f0 * sig_eps * @fastmath(Ts_K^3) + ha + dle_dts
 
         # Step update with clamping for stability
         step = f_val / max(abs(df_val), 1.0f-6)
@@ -140,25 +143,20 @@ end
     # Melt energy at Ts=0 (using LE at 0°C, per standard convention)
     Ts0_K = 273.15f0
     lw_out0 = sig_eps * @fastmath(Ts0_K^4)
-    melt_energy_net = rhs_melt - lw_out0   # Melt energy using LE_sub_0
+    melt_energy_net = rhs_melt - lw_out0   # Melt energy using LE_0
     ts_melt = 0.0f0
     melt_heat_out = max(melt_energy_net, 0.0f0)
 
-    # 7. Sublimation Calculation (Non-melting state)
+    # 7. Sublimation (negative: deposition) at the surface temperature [mm/day]
     ts_no_melt = min(ts, 0.0f0)
-    is_melting = ts > 0.0f0
-
-    # Sublimation mass is computed from the energy balance residual at ts_no_melt.
-    Ts0_no_melt_K = ts_no_melt + 273.15f0
-    lw_out_no_melt = sig_eps * @fastmath(Ts0_no_melt_K^4)
-    le_eb_no_melt = rhs_base - lw_out_no_melt - ha * ts_no_melt  # LE from energy balance
-    sub_flux_Wm2 = max(le_eb_no_melt, 0.0f0)             # Positive LE = sublimation
-    sub_mass_mm_cold = sub_flux_Wm2 / L_sub * 86400.0f0 * 1.0f3
+    is_melting = melt_energy_net > 0.0f0  # the balance at 0 °C decides
+    es_no_melt = es0 * exp(SVP_ICE_B * ts_no_melt / max(SVP_ICE_C + ts_no_melt, 1.0f0))
+    le_no_melt = Ls_Ra * (es_no_melt - EactAir)
 
     # 8. Merge Execution Paths
     final_ts = ifelse(is_melting, ts_melt, ts_no_melt)
     final_melt_energy = ifelse(is_melting, melt_heat_out, 0.0f0)
-    sub_mass_mm = ifelse(is_melting, 0.0f0, sub_mass_mm_cold)
+    sub_mass_mm = ifelse(is_melting, LE_0 / LAT_VAP, le_no_melt / LAT_SUB) * 86400.0f0
 
     return final_ts, final_melt_energy, sub_mass_mm
 end
@@ -187,6 +185,7 @@ end
         snow_coverage,          # Fractional snow coverage [-]
         melt_out,               # Snowmelt only [mm/day]
         soil_influx_out,        # Water reaching the soil: pack drainage + bare-ground rain [mm/day]
+        sublimation_out,        # Sublimation, negative for deposition [mm/day]
         last_snow,              # Days since last significant snowfall [days]
         cold_content,           # Surface layer cold content [J/m²]
         pack_cold_content,      # Deep pack layer cold content (SWE > 125mm) [J/m²]
@@ -400,6 +399,11 @@ end
     # Add new melt and rain to surface liquid storage
     c_surf_water += p_rain_snowpack + phase_melt
 
+    # Melting snow exchanges vapour with its liquid water, cold snow with its ice
+    sub_mass_mm = ifelse(has_swe, sub_mass_mm, 0.0f0)
+    vapour_liquid = min(ifelse(melt_energy_at_zero > 0.0f0, sub_mass_mm, 0.0f0), c_surf_water)
+    c_surf_water -= vapour_liquid
+
     # --------------------------------------------------------------------------
     # 5c. Pack Drainage
     # --------------------------------------------------------------------------
@@ -425,7 +429,8 @@ end
 
     # Update SWE accounting for sublimation mass loss; refrozen water is ice again
     refrozen = refreeze_surf_val + refreeze_pack_val + refreeze_pack2_val
-    ice_remaining = max(swe_ice + refrozen - phase_melt - sub_mass_mm, 0.0f0)
+    ice_remaining = max(swe_ice + refrozen - phase_melt - (sub_mass_mm - vapour_liquid), 0.0f0)
+    sub_actual = vapour_liquid + swe_ice + refrozen - phase_melt - ice_remaining
     current_swe = max(ice_remaining + c_surf_water + c_pack_water, 0.0f0)
     melt = pack_drain
     melt_out_val = pack_drain + p_rain_bare
@@ -508,6 +513,7 @@ end
     snow_surf_temp[t] = ifelse(active, ifelse(current_swe > 0.0f0, t_s_out, NaN32), NaN32)
     snow_coverage[t] = ifelse(active, new_coverage, 0.0f0)
     melt_out[t] = ifelse(active, melt, 0.0f0)
+    sublimation_out[t] = ifelse(active, sub_actual, 0.0f0)
     soil_influx_out[t] = ifelse(active, melt_out_val, 0.0f0)
     last_snow[t] = ifelse(active, ifelse(current_swe > 0.0f0, lsnow, Int32(0)), Int32(0))
     cold_content[t] = ifelse(active, ifelse(current_swe > 0.0f0, current_cc, 0.0f0), 0.0f0)
@@ -525,7 +531,7 @@ end
 # Wrapper to dispatch the `snow_dynamics_kernel!` across the GPU backend and sync.
 function calculate_snow_dynamics!(
         swe_gpu, surf_water_gpu, pack_water_gpu, snow_depth_gpu, snow_albedo_gpu, snow_surf_temp_gpu,
-        snow_coverage_gpu, snow_melt_gpu, soil_influx_gpu,
+        snow_coverage_gpu, snow_melt_gpu, soil_influx_gpu, sublimation_gpu,
         last_snow_gpu, cold_content_gpu, pack_cc_gpu, melting_flag_gpu,
         store_snow_gpu, snow_distrib_slope_gpu,
         store_swq_gpu, store_coverage_gpu, max_snow_depth_gpu,
@@ -537,7 +543,7 @@ function calculate_snow_dynamics!(
     kernel! = snow_dynamics_kernel!(get_backend(swe_gpu))
     kernel!(
         swe_gpu, surf_water_gpu, pack_water_gpu, snow_depth_gpu, snow_albedo_gpu, snow_surf_temp_gpu,
-        snow_coverage_gpu, snow_melt_gpu, soil_influx_gpu,
+        snow_coverage_gpu, snow_melt_gpu, soil_influx_gpu, sublimation_gpu,
         last_snow_gpu, cold_content_gpu, pack_cc_gpu, melting_flag_gpu,
         store_snow_gpu, snow_distrib_slope_gpu,
         store_swq_gpu, store_coverage_gpu, max_snow_depth_gpu,
@@ -605,7 +611,7 @@ function update_snow!(model)
     (;
         snow_water_equivalent, surface_water, snowpack_water,
         depth, albedo, surface_temperature,
-        coverage, melt, soil_influx, last_snow, cold_content, pack_cold_content,
+        coverage, melt, soil_influx, sublimation, last_snow, cold_content, pack_cold_content,
         melting_flag, store, depth_distribution_slope,
         stored_swe, stored_coverage, max_snow_depth,
         band_air_temperature, aggregated_melt,
@@ -622,7 +628,7 @@ function update_snow!(model)
     # Snow kernel: partitions throughfall[b,v] per tile internally
     calculate_snow_dynamics!(
         snow_water_equivalent, surface_water, snowpack_water, depth, albedo, surface_temperature,
-        coverage, melt, soil_influx, last_snow, cold_content, pack_cold_content,
+        coverage, melt, soil_influx, sublimation, last_snow, cold_content, pack_cold_content,
         melting_flag, store, depth_distribution_slope,
         stored_swe, stored_coverage, max_snow_depth,
         throughfall, band_air_temperature,

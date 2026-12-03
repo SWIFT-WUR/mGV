@@ -13,6 +13,8 @@ using Parameters
     SVP_A::Float32 = 0.61078     # Empirical coefficient; gives SVP at 0 °C (kPa)
     SVP_B::Float32 = 17.269      # Dimensionless empirical constant
     SVP_C::Float32 = 237.3       # Dimensionally same as temperature (used with T in °C)
+    SVP_ICE_B::Float32 = 21.87   # As SVP_B, over ice
+    SVP_ICE_C::Float32 = 265.5   # As SVP_C, over ice
     PA_PER_KPA::Float32 = 1000.0 # Converted to float to avoid mixed-type math
 
     # Universal Physical Constants
@@ -28,6 +30,8 @@ using Parameters
 
     # Energy and Radiation Constants
     LAT_VAP::Float32 = 2.501e6     # Latent heat of vaporization (J/kg)
+    LAT_SUB::Float32 = 2.835e6     # Latent heat of sublimation (J/kg): LAT_VAP + LATICE
+    LAT_VAP_SLOPE::Float32 = 2361.0  # Decrease of LAT_VAP per °C (J/kg/°C)
     G::Float32 = 9.81              # Gravitational acceleration (m/s²)
     SIGMA::Float32 = 5.67e-8       # Stefan-Boltzmann constant (W/m²K⁴)
 
@@ -45,9 +49,9 @@ using Parameters
 end
 
 PhysConsts = (;
-    RHO_A, RHO_W, SVP_A, SVP_B, SVP_C, PA_PER_KPA,
+    RHO_A, RHO_W, SVP_A, SVP_B, SVP_C, SVP_ICE_B, SVP_ICE_C, PA_PER_KPA,
     K_B, N_A, R_GAS, MW_AIR, R_AIR, T_FREEZE, LAPSE_RATE,
-    LAT_VAP, G, SIGMA, P_STD, C_P_AIR, DAY_SEC, MM_IN_M, G_COEFF, AIR_C,
+    LAT_VAP, LAT_SUB, LAT_VAP_SLOPE, G, SIGMA, P_STD, C_P_AIR, DAY_SEC, MM_IN_M, G_COEFF, AIR_C,
 )
 
 @consts begin
