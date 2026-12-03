@@ -163,6 +163,18 @@ end
     return final_ts, final_melt_energy, sub_mass_mm
 end
 
+"""
+Refreeze `water` (mm) with the cold content `cc` (J/m²) of its layer; return the refrozen
+water, the water left and the cold content left, which is exactly 0 once it is used up.
+"""
+@inline function refreeze(water, cc)
+    J_PER_MM = LATICE * RHOFW / 1.0f3
+    need = max(-cc, 0.0f0) / J_PER_MM
+    frozen = min(need, water)
+    cc_left = ifelse(need <= water, 0.0f0, min(cc + frozen * J_PER_MM, 0.0f0))
+    return frozen, water - frozen, cc_left
+end
+
 # Computing the daily mass and energy balance of the snowpack tiles.
 @kernel inbounds = true function snow_dynamics_kernel!(
         # Snowpack state per tile (in/out)
@@ -377,20 +389,13 @@ end
     # --------------------------------------------------------------------------
     phase_melt = ifelse(has_swe & (melt_energy_at_zero > 0.0f0), melt_J / (LATICE * RHOFW) * 1.0f3, 0.0f0)
 
-    # Clamp phase melt to available solid ice
-    swe_ice = max(current_swe - c_surf_water - c_pack_water, 0.0f0)
+    # Clamp phase melt to available solid ice; rain on the pack is liquid, added below
+    swe_ice = max(current_swe - p_rain_snowpack - c_surf_water - c_pack_water, 0.0f0)
     phase_melt = min(phase_melt, swe_ice)
 
-    # Refreeze liquid if cold content wasn't fully satisfied
-    refreeze_energy_sfc = min(-current_cc, c_surf_water * (LATICE * RHOFW) / 1.0f3)
-    refreeze_surf_val = refreeze_energy_sfc / (LATICE * RHOFW) * 1.0f3
-    c_surf_water -= refreeze_surf_val
-    current_cc += refreeze_energy_sfc
-
-    refreeze_energy_pack = min(-current_pcc, c_pack_water * (LATICE * RHOFW) / 1.0f3)
-    refreeze_pack_val = refreeze_energy_pack / (LATICE * RHOFW) * 1.0f3
-    c_pack_water -= refreeze_pack_val
-    current_pcc += refreeze_energy_pack
+    # Refreeze liquid if cold content wasn't fully satisfied (in mm, so no water goes negative)
+    refreeze_surf_val, c_surf_water, current_cc = refreeze(c_surf_water, current_cc)
+    refreeze_pack_val, c_pack_water, current_pcc = refreeze(c_pack_water, current_pcc)
 
     # Add new melt and rain to surface liquid storage
     c_surf_water += p_rain_snowpack + phase_melt
@@ -398,8 +403,10 @@ end
     # --------------------------------------------------------------------------
     # 5c. Pack Drainage
     # --------------------------------------------------------------------------
-    swe_surf_m = min(current_swe / 1.0f3, MAX_SURFACE_SWE_MM / 1.0f3)
-    swe_pack_m = max(current_swe / 1.0f3 - MAX_SURFACE_SWE_MM / 1.0f3, 0.0f0)
+    # The ice left after melting holds the liquid water, so a melted-out pack drains fully
+    ice_left = max(swe_ice - phase_melt, 0.0f0)
+    swe_surf_m = min(ice_left / 1.0f3, MAX_SURFACE_SWE_MM / 1.0f3)
+    swe_pack_m = max(ice_left / 1.0f3 - MAX_SURFACE_SWE_MM / 1.0f3, 0.0f0)
 
     max_liq_surf = LIQUID_WATER_CAP * (swe_surf_m * 1.0f3)
     surf_drain = max(c_surf_water - max_liq_surf, 0.0f0)
@@ -409,17 +416,16 @@ end
     c_pack_water += surf_drain
 
     # Pack layer refreeze
-    refreeze_pack2_val = min(c_pack_water, max(-current_pcc / (LATICE * RHOFW) * 1.0f3, 0.0f0))
-    c_pack_water -= refreeze_pack2_val
-    current_pcc = min(current_pcc + refreeze_pack2_val * (LATICE * RHOFW) / 1.0f3, 0.0f0)
+    refreeze_pack2_val, c_pack_water, current_pcc = refreeze(c_pack_water, current_pcc)
 
     # Pack layer outflow (Melt Runoff)
     max_liq_pack = LIQUID_WATER_CAP * (swe_pack_m * 1.0f3)
     pack_drain = max(c_pack_water - max_liq_pack, 0.0f0)
     c_pack_water -= pack_drain
 
-    # Update SWE accounting for sublimation mass loss
-    ice_remaining = max(swe_ice - phase_melt - sub_mass_mm, 0.0f0)
+    # Update SWE accounting for sublimation mass loss; refrozen water is ice again
+    refrozen = refreeze_surf_val + refreeze_pack_val + refreeze_pack2_val
+    ice_remaining = max(swe_ice + refrozen - phase_melt - sub_mass_mm, 0.0f0)
     current_swe = max(ice_remaining + c_surf_water + c_pack_water, 0.0f0)
     melt = pack_drain
     melt_out_val = pack_drain + p_rain_bare
@@ -472,7 +478,6 @@ end
     current_swe = ifelse(above_trace, current_swe, 0.0f0)
     c_surf_water = ifelse(above_trace, c_surf_water, 0.0f0)
     c_pack_water = ifelse(above_trace, c_pack_water, 0.0f0)
-    melt = ifelse(above_trace, melt, 0.0f0)
 
     current_cc = ifelse(above_trace, current_cc, 0.0f0)
     current_pcc = ifelse(above_trace, current_pcc, 0.0f0)
