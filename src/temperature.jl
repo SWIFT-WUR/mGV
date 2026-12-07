@@ -1,7 +1,7 @@
 @kernel inbounds = true function surface_temp_kernel!(
         tsurf_val, T_soil_1, T_soil_2, albedo,
         swdown, lwdown, ra,
-        kap, D_1, D_2, D_3, Cs_val, total_et_val, Ta, psurf,
+        kap, D_1, D_2, D_3, Cs_val, total_et_val, snow_sub, Ta, psurf,
         delta_t
     )
     (; T_FREEZE, PA_PER_KPA, EMISSIVITY, SIGMA, RHO_W) = Constants
@@ -46,7 +46,8 @@
     # Using EMISSIVITY and swdown/lwdown directly
     RHS_const = (1.0f0 - albedo[I]) * swdown[I] + EMISSIVITY * lwdown[I] + air_cond * Ta_K + term5 + term6
     LHS_coeff = ht_term + air_cond + air_storage
-    et_factor = total_et_val[I] / (delta_t * 1.0f3)
+    # Evaporation paid for by this surface; the snow's own heat balance pays for its sublimation
+    et_factor = (total_et_val[I] - snow_sub[I]) / (delta_t * 1.0f3)
 
     # --- Newton-Raphson Loop ---
     current_tsurf = tsurf_val[I]
@@ -55,7 +56,7 @@
         Tk = current_tsurf + T_FREEZE
 
         # Latent Heat of Vaporization using RHO_W
-        term4 = RHO_W * (2.501f6 - 2370.0f0 * current_tsurf) * et_factor
+        term4 = RHO_W * calculate_latent_heat(current_tsurf) * et_factor
 
         # Function value using SIGMA
         f_val = (EMISSIVITY * SIGMA * (Tk^4) + LHS_coeff * Tk) - (RHS_const - term4)
@@ -109,7 +110,7 @@ end
 function update_surface_temperature!(model)
 
     (;
-        surface_temperature, aerodynamic_resistance, total_evapotranspiration,
+        surface_temperature, aerodynamic_resistance, total_evapotranspiration, snow_sublimation,
         mean_albedo, effective_aerodynamic_resistance,
     ) = model.surface_energy_variables
     (; air_temperature, surface_pressure, shortwave_down, longwave_down) = model.forcing_variables
@@ -148,6 +149,7 @@ function update_surface_temperature!(model)
         depth[:, 3],
         heat_capacity[:, 1],
         total_evapotranspiration,
+        snow_sublimation,
         air_temperature,
         surface_pressure,
         Int32(model.clock.dt.value),

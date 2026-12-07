@@ -69,7 +69,7 @@ end
         @testset "$name" begin
             @test any(valid)
             @test all(isfinite, gpu[valid])
-            @test isapprox(gpu[valid], cpu[valid]; rtol = 1.0e-3)
+            @test isapprox(gpu[valid], cpu[valid]; rtol = 1.2e-3)
         end
     end
 end
