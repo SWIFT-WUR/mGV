@@ -1,9 +1,9 @@
 using Test
 using Random
+using Dates
 using mGV
-using KernelAbstractions
 
-# Tests of the snow model (`snow_dynamics_kernel!` in src/snow.jl)
+# Tests of the snow model (`update_snow!` in src/snow.jl)
 
 "Energy released when 1 mm of water freezes [J/m²]."
 const FREEZING_ENERGY_PER_MM = mGV.LATICE * mGV.RHOFW / 1.0f3
@@ -12,153 +12,416 @@ const FREEZING_ENERGY_PER_MM = mGV.LATICE * mGV.RHOFW / 1.0f3
 cold_content_of(swe, temperature) = mGV.VCPICE_WQ * swe * temperature
 
 """
-Starting state of `n` snowpacks. Each value is one number for all snowpacks, or a list
-with one value per snowpack.
+A model of `n` snowpacks, each in its own cell and elevation band, with only the parts
+that `update_snow!` uses. Each value is one number for all snowpacks, or a list with one
+value per snowpack.
+
+`melting` is the model's melting flag: 0 for a snowpack still building up in winter, 1 for
+one that has started to melt. The model gives a melting snowpack the lower albedo of
+thawed snow, so a cold winter snowpack must have `melting = 0` (the default).
 """
 function new_snowpacks(
         n = 1; swe = 0, surface_water = 0, pack_water = 0,
         cold_content = 0, pack_cold_content = 0, snow_cover = 1,
+        depth = swe, albedo = 0.7, surface_temperature = 0, days_since_snowfall = 5,
+        melting = 0, latitude = 35, annual_precipitation = 800,
     )
     numbers(value) = value isa AbstractVector ? Float32.(value) : fill(Float32(value), n)
-    integers(value) = fill(Int32(value), n)
-    return (
-        swe = numbers(swe),
-        surface_water = numbers(surface_water),
-        pack_water = numbers(pack_water),
-        depth = numbers(swe),
-        albedo = numbers(0.7),
-        surface_temperature = numbers(0),
-        snow_cover = numbers(snow_cover),
-        melt = numbers(0),
-        water_to_soil = numbers(0),
-        days_since_snowfall = integers(5),
-        cold_content = numbers(cold_content),
-        pack_cold_content = numbers(pack_cold_content),
-        melting = integers(1),
-        store = integers(0),
-        distribution_slope = numbers(0),
-        stored_swe = numbers(0),
-        stored_snow_cover = numbers(0),
-        max_depth = numbers(0),
+    integers(value) = value isa AbstractVector ? Int32.(value) : fill(Int32(value), n)
+    zero_numbers() = zeros(Float32, n)
+
+    tiles = mGV.Tiles(ones(n, 1), ones(n, 1))  # one band and one vegetation tile per cell
+    snow = mGV.SnowVariables(n, n)
+    snow.snow_water_equivalent .= numbers(swe)
+    snow.surface_water .= numbers(surface_water)
+    snow.snowpack_water .= numbers(pack_water)
+    snow.depth .= numbers(depth)  # [mm]
+    snow.albedo .= numbers(albedo)
+    snow.surface_temperature .= numbers(surface_temperature)
+    snow.coverage .= numbers(snow_cover)
+    snow.last_snow .= integers(days_since_snowfall)
+    snow.cold_content .= numbers(cold_content)
+    snow.pack_cold_content .= numbers(pack_cold_content)
+    snow.melting_flag .= integers(melting)
+
+    return (;
+        config = (; enable_snow = true),
+        clock = (; time = DateTime(2001, 1, 1)),
+        tiles,
+        snow_variables = snow,
+        canopy_variables = (; throughfall = zero_numbers()),
+        forcing_variables = mGV.ForcingVariables(
+            precipitation = zero_numbers(), air_temperature = zero_numbers(),
+            wind_speed = zero_numbers(), vapor_pressure = zero_numbers(),
+            shortwave_down = zero_numbers(), longwave_down = zero_numbers(),
+            surface_pressure = zero_numbers(),
+        ),
+        grid_parameters = (;
+            snow_band_area_fraction = numbers(1),
+            annual_precipitation = numbers(annual_precipitation),  # [mm]
+            latitude = numbers(latitude),
+        ),
+        vegetation_parameters = (; vegetation_fraction = numbers(1)),
     )
 end
 
 """
-Run the snow model for one day on `snowpacks`, which it updates. Each weather value is one
-number for all snowpacks, or a list with one value per snowpack.
+Run the snow model for one day on the snowpacks of `model`, and return their state. Each
+weather value is one number for all snowpacks, or a list with one value per snowpack.
 """
 function simulate_day!(
-        snowpacks; precipitation = 0, air_temperature = 0,
+        model; precipitation = 0, air_temperature = 0,
         sunlight = 250, sky_radiation = 300, air_pressure = 85, vapor_pressure = 0.6,
-        wind_speed = 2, day_of_year = 120, latitude = 35,
+        wind_speed = 2, day_of_year = 120,
     )
-    n = length(snowpacks.swe)
-    numbers(value) = value isa AbstractVector ? Float32.(value) : fill(Float32(value), n)
-    own_cell_and_band = Int32.(1:n)  # each snowpack in its own cell and elevation band
-    mGV.snow_dynamics_kernel!(CPU())(
-        snowpacks...,
-        numbers(precipitation), numbers(air_temperature),
-        numbers(sunlight), numbers(sky_radiation), numbers(air_pressure),
-        numbers(vapor_pressure), numbers(wind_speed),
-        numbers(1),    # area fraction of the elevation band
-        numbers(1),    # vegetation fraction of the snowpack
-        numbers(800),  # annual precipitation [mm]
-        Int32(day_of_year), numbers(latitude),
-        own_cell_and_band, own_cell_and_band;
-        ndrange = n,
-    )
-    return snowpacks
+    weather = model.forcing_variables
+    model.canopy_variables.throughfall .= precipitation
+    model.snow_variables.band_air_temperature .= air_temperature
+    weather.shortwave_down .= sunlight
+    weather.longwave_down .= sky_radiation
+    weather.surface_pressure .= air_pressure
+    weather.vapor_pressure .= vapor_pressure
+    weather.wind_speed .= wind_speed
+    model = merge(model, (; clock = (; time = DateTime(2001) + Day(day_of_year - 1))))
+
+    mGV.update_snow!(model)
+    return model.snow_variables
 end
 
 "The first snowpack, as single numbers instead of lists."
-first_snowpack(snowpacks) = map(first, snowpacks)
+function first_snowpack(snow)
+    names = fieldnames(typeof(snow))
+    return NamedTuple{names}(first(getfield(snow, name)) for name in names)
+end
 
 @testset "Refreezing liquid water" begin
-    # Refreezing never leaves negative water, and leaves a cold content of exactly 0
-    # once it is used up
-
-    # Snowpack at 0 °C: nothing freezes
-    @test mGV.refreeze(2.0f0, 0.0f0) === (0.0f0, 2.0f0, 0.0f0)
-
-    # More cold than water: all water freezes
-    frozen, water_left, cold_left = mGV.refreeze(2.0f0, -10 * FREEZING_ENERGY_PER_MM)
-    @test frozen == 2
-    @test water_left === 0.0f0
-    @test cold_left ≈ -8 * FREEZING_ENERGY_PER_MM
-
-    # More water than cold: the cold content is used up
-    frozen, water_left, cold_left = mGV.refreeze(10.0f0, -2 * FREEZING_ENERGY_PER_MM)
-    @test frozen ≈ 2
-    @test water_left ≈ 8
-    @test cold_left === 0.0f0
-
-    # Random amounts of water and cold
+    # `refreeze(water, cold_content)` freezes liquid water (mm) with the cold content of its
+    # snow layer (J/m², negative) and returns the water frozen, the water left and the cold
+    # content left. Instead of exact answers for a few inputs, the rules of refreezing are
+    # checked on many inputs: random amounts of water and cold, and the edge cases.
     random = Xoshiro(139)
     cases = [
         (20 * rand(random, Float32), -20 * rand(random, Float32) * FREEZING_ENERGY_PER_MM)
             for _ in 1:100_000
     ]
-    failing_cases = filter(cases) do (water, cold_content)
+    append!(cases, [
+        (0.0f0, -5 * FREEZING_ENERGY_PER_MM),  # no water
+        (3.0f0, 0.0f0),                        # no cold: snow at 0 °C
+        (0.0f0, 0.0f0),                        # neither
+        (2.0f0, -2 * FREEZING_ENERGY_PER_MM),  # exactly enough cold for the water
+    ])
+
+    # Rounding allowed in the two balances. Each Float32 operation rounds its result by at
+    # most half a rounding step, `eps(Float32) / 2` times its size, so `operations` steps
+    # on amounts no larger than `size` can be off by at most `operations / 2` such steps.
+    # The final subtraction of the two sides of a balance is not counted: two Float32
+    # numbers within a factor 2 of each other subtract exactly (Sterbenz's lemma), and
+    # the two sides are nearly equal.
+    rounding_limit(operations, size) = operations / 2 * eps(Float32) * size
+    # Water: `water - frozen` in `refreeze` and `frozen + water_left` here, on amounts no
+    # larger than the water
+    WATER_OPERATIONS = 2
+    # Energy, in mm of water: in `refreeze`, `-cc / J_PER_MM`, `frozen * J_PER_MM` and
+    # `cc + frozen * J_PER_MM`; here, `cold_left - cold_content` and `/ FREEZING_ENERGY_PER_MM`.
+    # The amounts are no larger than the water the cold could freeze
+    ENERGY_OPERATIONS = 5
+
+    # The number of cases that break each rule
+    broken = Dict{String, Int}()
+    for (water, cold_content) in cases
         frozen, water_left, cold_left = mGV.refreeze(water, cold_content)
-        !(water_left >= 0 && frozen >= 0 && cold_left <= 0 && frozen + water_left ≈ water)
+        freezable = -cold_content / FREEZING_ENERGY_PER_MM  # water the cold could freeze [mm]
+        rules = (
+            "no negative water" => frozen >= 0 && water_left >= 0,
+            "snow not above 0 °C" => cold_left <= 0,
+            # frozen + left = water before
+            "water is kept" => abs(frozen + water_left - water) <=
+                rounding_limit(WATER_OPERATIONS, water),
+            # freezing releases heat: the snow warms by exactly the energy of the water frozen
+            "energy is kept" => abs((cold_left - cold_content) / FREEZING_ENERGY_PER_MM - frozen) <=
+                rounding_limit(ENERGY_OPERATIONS, freezable),
+            # freezing stops only when the water or the cold runs out
+            "stops only when water or cold runs out" => water_left == 0 || cold_left == 0,
+        )
+        for (rule, holds) in rules
+            holds || (broken[rule] = get(broken, rule, 0) + 1)
+        end
     end
-    @test isempty(failing_cases)
+    @test broken == Dict{String, Int}()
 end
 
-@testset "Rain on a snowpack is counted once" begin
-    # Water balance with rain on snow: SWE before + rain = SWE after + melt
-    snowpack = first_snowpack(
-        simulate_day!(new_snowpacks(swe = 50); precipitation = 10, air_temperature = 5)
-    )
-    @test snowpack.melt > 0
-    @test 0 < snowpack.swe < 60
-    @test snowpack.swe + snowpack.melt ≈ 50 + 10 atol = 0.001
-    @test snowpack.water_to_soil == snowpack.melt
+"""
+Weather of real days of the Indus example (forcing of 1979), one per test case: the
+typical (median) day among those that fit the case, in cells with a mean January
+temperature below -5 °C. Rounded for readability.
+"""
+const INDUS_WEATHER = (;
+    rain_on_snow = (;  # 1979-05-01, cell at 35.12 °N 69.96 °E; 10645 cell-days fit
+        precipitation = 14.2, air_temperature = 1.6,
+        sunlight = 345, sky_radiation = 256, air_pressure = 66.8,
+        vapor_pressure = 0.62, wind_speed = 1.5, day_of_year = 121,
+        latitude = 35.12, annual_precipitation = 734,
+    ),
+    cold_day = (;  # 1979-02-11, cell at 34.79 °N 75.79 °E; 640806 cell-days fit
+        precipitation = 0.0, air_temperature = -16.3,
+        sunlight = 178, sky_radiation = 202, air_pressure = 59.9,
+        vapor_pressure = 0.21, wind_speed = 0.7, day_of_year = 42,
+        latitude = 34.79, annual_precipitation = 750,
+    ),
+    melt_day = (;  # 1979-05-29, cell at 35.38 °N 69.21 °E; 392695 cell-days fit
+        precipitation = 0.0, air_temperature = 8.1,
+        sunlight = 342, sky_radiation = 239, air_pressure = 72.9,
+        vapor_pressure = 0.6, wind_speed = 2.0, day_of_year = 149,
+        latitude = 35.38, annual_precipitation = 476,
+    ),
+    snowfall = (;  # 1979-03-20, cell at 35.62 °N 72.38 °E; 44717 cell-days fit
+        precipitation = 12.3, air_temperature = -8.3,
+        sunlight = 222, sky_radiation = 251, air_pressure = 62.1,
+        vapor_pressure = 0.59, wind_speed = 0.7, day_of_year = 79,
+        latitude = 35.62, annual_precipitation = 793,
+    ),
+    frost = (;  # 1979-01-11, cell at 35.62 °N 70.88 °E; 182724 cell-days fit
+        precipitation = 0.0, air_temperature = -19.9,
+        sunlight = 136, sky_radiation = 192, air_pressure = 59.6,
+        vapor_pressure = 0.18, wind_speed = 0.6, day_of_year = 11,
+        latitude = 35.62, annual_precipitation = 377,
+    ),
+)
+
+"""
+Range (1st to 99th percentile) of each weather variable over all days of 1979 in the
+Indus cells with a mean January temperature below -5 °C, and the fraction of days with
+precipitation.
+"""
+const INDUS_WEATHER_RANGES = (;
+    precipitation = (0, 51.6),  # on days with precipitation [mm]
+    wet_day_fraction = 0.19,
+    air_temperature = (-26.4, 23.6),
+    sunlight = (96, 390),
+    sky_radiation = (116, 348),
+    air_pressure = (51.8, 87.0),
+    vapor_pressure = (0.05, 1.41),
+    wind_speed = (0.5, 4.9),
+)
+
+"""
+Run one day of `weather`, an entry of `INDUS_WEATHER`, on new snowpacks made by
+`new_snowpacks(n; snowpack...)` at the place of that weather. Returns the snowpacks.
+"""
+function simulate_indus_day(weather, n = 1; snowpack...)
+    place = (; weather.latitude, weather.annual_precipitation)
+    model = new_snowpacks(n; place..., snowpack...)
+    return simulate_day!(model; Base.structdiff(weather, place)...)
 end
 
-@testset "Refrozen water stays in the snowpack" begin
-    # Liquid water in a cold snowpack refreezes as ice, and the SWE stays the same
-    snowpacks = new_snowpacks(
-        2;
+"""
+Number of arithmetic operations (+, -, *) on the path of the water through one day: about
+36 in `snow_dynamics_kernel!` (src/snow.jl: splitting precipitation, adding it to the
+snowpack, ice and liquid water, refreezing, melt, drainage, sublimation, the new snowpack
+and the water to the soil) and 4 in `water_balance_error`. Counted by reading the code:
+update it when steps are added to the kernel.
+"""
+const WATER_OPERATIONS = 40
+
+"""
+Water created (positive) or lost (negative) by the snow model on one day [mm]:
+what is there after (snow, water sent to the soil, vapour sent to the air) minus what
+was there before (snow, precipitation). It is 0 when no water is created or lost.
+"""
+water_balance_error(swe_before, precipitation, snow) =
+    snow.snow_water_equivalent .+ snow.soil_influx .+ snow.sublimation .-
+    (swe_before .+ precipitation)
+
+"""
+The largest water balance error [mm] that rounding can cause. The model keeps water in
+Float32, and each operation rounds its result by at most half a rounding step,
+`eps(Float32) / 2` times its size. No amount on the way is larger than all the water that
+comes in: snow before, precipitation, and vapour condensing from the air (negative
+sublimation; it can be far more than a thin snowpack). So `WATER_OPERATIONS` operations
+can be off by at most `WATER_OPERATIONS / 2` steps of that size. A larger error is not
+rounding: water is created or lost.
+"""
+water_tolerance(swe_before, precipitation, snow) =
+    WATER_OPERATIONS / 2 * eps(Float32) .*
+    (swe_before .+ precipitation .+ max.(.-snow.sublimation, 0))
+
+"""
+Water the model deletes on purpose [mm]. When less than `mGV.TRACESNOW_MM` of snow is
+left at the end of a day, the model sets the snowpack to 0 without sending that water
+anywhere ("Trace Pruning" in `snow_dynamics_kernel!`, src/snow.jl), so that cells do not
+keep "ghost" snowpacks of a few thousandths of a mm. So a snowpack that ends the day with
+no snow may have lost up to `TRACESNOW_MM`; one that ends the day with snow may not.
+"""
+pruned_water_limit(snow) = ifelse.(snow.snow_water_equivalent .== 0, mGV.TRACESNOW_MM, 0)
+
+"""
+For each snowpack: true if no water was created, and none was lost beyond rounding and
+the trace of snow the model deletes on purpose (`pruned_water_limit`).
+"""
+function water_is_kept(swe_before, precipitation, snow)
+    balance_error = water_balance_error(swe_before, precipitation, snow)
+    rounding = water_tolerance(swe_before, precipitation, snow)
+    created_water = balance_error .> rounding
+    lost_water = balance_error .< .-(rounding .+ pruned_water_limit(snow))
+    return .!(created_water .| lost_water)
+end
+
+@testset "Rain on a snowpack" begin
+    # Rain on a melting snowpack either stays in the snowpack or drains to the soil,
+    # never both: no water is created or lost
+    weather = INDUS_WEATHER.rain_on_snow
+    snowpack = first_snowpack(simulate_indus_day(weather; swe = 50, melting = 1))
+
+    # This day drains water to the soil, so counting the rain twice would show
+    @test snowpack.soil_influx > 0
+    # The water balance
+    @test water_is_kept(50, weather.precipitation, snowpack)
+    # The ground is fully covered by snow: all water reaching the soil drains from the snowpack
+    @test snowpack.soil_influx == snowpack.melt
+    # The band holds only this snowpack: the band's water to the soil is this snowpack's
+    @test snowpack.infiltration == snowpack.soil_influx
+end
+
+@testset "Refrozen water in the snowpack" begin
+    # Liquid water in a cold snowpack refreezes as ice: nothing melts, and the SWE only
+    # changes by the vapour exchange
+    weather = INDUS_WEATHER.cold_day
+    snow = simulate_indus_day(
+        weather, 2;
         swe = [50, 200],  # the second one also has a pack layer
         surface_water = [1.5, 3.0],
         pack_water = [0, 2.0],
         cold_content = [cold_content_of(50, -10), cold_content_of(125, -10)],
         pack_cold_content = [0, cold_content_of(75, -10)],
     )
-    simulate_day!(
-        snowpacks;
-        air_temperature = -10, sunlight = 50, sky_radiation = 200,
-        vapor_pressure = 10,  # saturated air, so hardly any snow evaporates
-    )
-    @test all(snowpacks.surface_water .== 0)
-    @test all(snowpacks.pack_water .== 0)
-    @test all(snowpacks.melt .== 0)
-    @test snowpacks.swe ≈ [50, 200] atol = 0.01
+    @test all(snow.surface_water .== 0)
+    @test all(snow.snowpack_water .== 0)
+    @test all(snow.melt .== 0)
+    @test all(water_is_kept([50, 200], weather.precipitation, snow))
 end
 
 @testset "Last day of melt" begin
-    # When the last snow melts, no water is left behind and all of it is reported as melt
+    # When the last snow melts, no water is left behind, and the snow leaves as melt and
+    # sublimation (negative when vapour condenses on the snow)
+    weather = INDUS_WEATHER.melt_day
     for swe_before in (2.0f0, 0.02f0)
-        snowpack = first_snowpack(
-            simulate_day!(
-                new_snowpacks(swe = swe_before);
-                air_temperature = 15, sunlight = 350, sky_radiation = 350, vapor_pressure = 1.5,
-            )
-        )
+        snowpack = first_snowpack(simulate_indus_day(weather; swe = swe_before, melting = 1))
         @testset "$swe_before mm of snow" begin
-            @test snowpack.swe == 0
+            @test snowpack.snow_water_equivalent == 0
             @test snowpack.surface_water == 0
-            @test snowpack.pack_water == 0
-            @test snowpack.melt ≈ swe_before
-            @test snowpack.water_to_soil ≈ swe_before
+            @test snowpack.snowpack_water == 0
+            @test water_is_kept(swe_before, weather.precipitation, snowpack)
+            @test snowpack.soil_influx == snowpack.melt
         end
     end
 end
 
+@testset "Snowfall on a cold snowpack" begin
+    # Snow falling on a cold snowpack stays in it: nothing melts or reaches the soil
+    weather = INDUS_WEATHER.snowfall
+    snowpack = first_snowpack(
+        simulate_indus_day(weather; swe = 100, cold_content = cold_content_of(100, -8))
+    )
+    @test snowpack.melt == 0
+    @test snowpack.soil_influx == 0
+    @test snowpack.snow_water_equivalent > 100
+    @test water_is_kept(100, weather.precipitation, snowpack)
+end
+
+@testset "Frost on a cold snowpack" begin
+    # Air moister than saturation over ice, above a cold snowpack, deposits frost:
+    # negative sublimation, and the SWE grows by as much without any precipitation
+    weather = INDUS_WEATHER.frost
+    snowpack = first_snowpack(
+        simulate_indus_day(weather; swe = 50, cold_content = cold_content_of(50, -20))
+    )
+    @test snowpack.sublimation < 0
+    @test snowpack.melt == 0
+    @test water_is_kept(50, weather.precipitation, snowpack)
+end
+
+@testset "Melting snow splits its energy between melt and vapour" begin
+    seconds_per_day = 86_400
+    vapour_energy(sublimation) = sublimation * mGV.LAT_VAP / seconds_per_day  # [W/m²]
+    albedo, resistance, surface_swe = 0.6f0, 100.0f0, 0.05f0
+    # Rounding allowed: per call, 2 operations in `snow_surface_temp_nr` for the melt
+    # energy and 2 for the sublimation, then 3 here (× latent heat, / seconds, the sum);
+    # 14 for both calls. (The latent heat flux both share is computed once, so its own
+    # rounding is the same on both sides and cancels.) The final subtraction is exact (Sterbenz's lemma). No amount is
+    # larger than the melt energy + the vapour energy + the radiation of snow at 0 °C.
+    operations = 14
+    rounding_limit(sizes...) = operations / 2 * eps(Float32) * maximum(sizes)
+    snow_radiation_at_0C = mGV.SIGMA * 273.15f0^4  # [W/m²]
+
+    for name in (:melt_day, :rain_on_snow)
+        weather = INDUS_WEATHER[name]
+        surface(vapor_pressure) = mGV.snow_surface_temp_nr(
+            0.0f0, weather.air_temperature, weather.sunlight, weather.sky_radiation,
+            albedo, weather.air_pressure, resistance, vapor_pressure, surface_swe,
+        )
+        @testset "$name" begin
+            # The day's own humidity, and the moistest air of the Indus forcing (moister air
+            # only adds energy, so if the day melts, the moist case melts too)
+            moist = last(INDUS_WEATHER_RANGES.vapor_pressure)
+            _, melt_day, sublimation_day = surface(weather.vapor_pressure)
+            _, melt_moist, sublimation_moist = surface(moist)
+            # setup: the surface melts in both, and energy really moved between them
+            @test melt_day > 0 && melt_moist > 0
+            @test sublimation_day != sublimation_moist
+            total_day = melt_day + vapour_energy(sublimation_day)
+            total_moist = melt_moist + vapour_energy(sublimation_moist)
+            @test abs(total_day - total_moist) <= rounding_limit(
+                melt_day + abs(vapour_energy(sublimation_day)) + snow_radiation_at_0C,
+                melt_moist + abs(vapour_energy(sublimation_moist)) + snow_radiation_at_0C,
+            )
+        end
+    end
+end
+
+@testset "Sublimation is counted once in the total evapotranspiration" begin
+    # One cell of four tiles: two elevation bands (1/4 and 3/4 of the cell), each with two
+    # vegetation types (1/2 each). 
+    tiles = mGV.Tiles([0.25 0.75], [0.5 0.5])
+    share = [0.5 * 0.25, 0.5 * 0.25, 0.5 * 0.75, 0.5 * 0.75]  # each tile's share of the cell
+    model = (;
+        tiles,
+        surface_energy_variables = (;
+            total_evapotranspiration = zeros(Float32, 1), snow_sublimation = zeros(Float32, 1),
+        ),
+        soil_variables = (; evaporation = zeros(Float32, 1)),
+        canopy_variables = (; transpiration = zeros(Float32, 4), canopy_evaporation = zeros(Float32, 4)),
+        snow_variables = (; sublimation = zeros(Float32, 4)),
+        vegetation_parameters = (; vegetation_fraction = fill(0.5f0, 4), canopy_coverage = ones(Float32, 4)),
+        grid_parameters = (; snow_band_area_fraction = Float32[0.25, 0.75]),
+    )
+    (; total_evapotranspiration, snow_sublimation) = model.surface_energy_variables
+    @test sum(share) == 1
+
+    # The same sublimation on every tile is the cell's sublimation: the shares add up to 1
+    model.snow_variables.sublimation .= 2
+    mGV.update_total_evapotranspiration!(model)
+    @test snow_sublimation[1] == 2
+    @test total_evapotranspiration[1] == 2
+
+    # With the other evaporation, sublimation on one tile raises the total by exactly that
+    # tile's share of it, and so does frost (negative sublimation) lower it
+    model.soil_variables.evaporation .= 1
+    model.canopy_variables.canopy_evaporation .= 0.5
+    model.canopy_variables.transpiration .= 0.25
+    model.snow_variables.sublimation .= 0
+    mGV.update_total_evapotranspiration!(model)
+    total_without_sublimation = total_evapotranspiration[1]
+    for sublimation in (2, -2)  # vapour leaving the snow, frost
+        model.snow_variables.sublimation .= [0, 0, sublimation, 0]
+        mGV.update_total_evapotranspiration!(model)
+        @test snow_sublimation[1] == sublimation * share[3]
+        @test total_evapotranspiration[1] == total_without_sublimation + sublimation * share[3]
+    end
+end
+
 @testset "Random snowpacks and weather over 60 days" begin
-    # Over many random snowpacks and days: no negative water, no snow above 0 °C, and no
-    # water created
+    # Over many random snowpacks and days of realistic weather: no negative water, no snow
+    # above 0 °C, and the water balance closes
     n = 2_000
     random = Xoshiro(151)
     random_between(low, high) = low .+ (high - low) .* rand(random, Float32, n)
@@ -166,7 +429,7 @@ end
     swe = random_between(0, 300)
     surface_layer_swe = min.(swe, mGV.MAX_SURFACE_SWE_MM)
     pack_layer_swe = swe .- surface_layer_swe
-    snowpacks = new_snowpacks(
+    model = new_snowpacks(
         n;
         swe,
         surface_water = random_between(0, 1) .* mGV.LIQUID_WATER_CAP .* surface_layer_swe,
@@ -176,26 +439,29 @@ end
         snow_cover = Float32.(swe .> 0),
     )
 
+    # Random weather within the range of the Indus forcing (`INDUS_WEATHER_RANGES`)
+    weather = INDUS_WEATHER_RANGES
     for day in 1:60
-        swe_before = copy(snowpacks.swe)
-        precipitation = random_between(0, 20) .* (random_between(0, 1) .< 0.5)
-        simulate_day!(
-            snowpacks;
+        swe_before = copy(model.snow_variables.snow_water_equivalent)
+        wet_day = random_between(0, 1) .< weather.wet_day_fraction
+        precipitation = random_between(weather.precipitation...) .* wet_day
+        snow = simulate_day!(
+            model;
             precipitation,
-            air_temperature = random_between(-15, 10),
-            sunlight = random_between(0, 350),
-            sky_radiation = random_between(200, 350),
-            air_pressure = random_between(70, 100),
-            vapor_pressure = random_between(0.1, 1.2),
-            wind_speed = random_between(0.5, 8),
+            air_temperature = random_between(weather.air_temperature...),
+            sunlight = random_between(weather.sunlight...),
+            sky_radiation = random_between(weather.sky_radiation...),
+            air_pressure = random_between(weather.air_pressure...),
+            vapor_pressure = random_between(weather.vapor_pressure...),
+            wind_speed = random_between(weather.wind_speed...),
             day_of_year = mod1(60 + 2day, 365),
         )
 
-        @test all(isfinite, snowpacks.swe) && all(isfinite, snowpacks.melt)
-        @test all(>=(0), snowpacks.swe)
-        @test all(>=(0), snowpacks.surface_water) && all(>=(0), snowpacks.pack_water)
-        @test all(<=(0), snowpacks.cold_content) && all(<=(0), snowpacks.pack_cold_content)
-        # Snow can evaporate, so water can only be lost, never created
-        @test all(snowpacks.swe .+ snowpacks.melt .<= swe_before .+ precipitation .+ 0.001f0)
+        @test all(isfinite, snow.snow_water_equivalent) && all(isfinite, snow.melt)
+        @test all(>=(0), snow.snow_water_equivalent)
+        @test all(>=(0), snow.surface_water) && all(>=(0), snow.snowpack_water)
+        @test all(<=(0), snow.cold_content) && all(<=(0), snow.pack_cold_content)
+        # The water balance, for every snowpack
+        @test all(water_is_kept(swe_before, precipitation, snow))
     end
 end
