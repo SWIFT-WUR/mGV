@@ -104,12 +104,14 @@ end
         (20 * rand(random, Float32), -20 * rand(random, Float32) * FREEZING_ENERGY_PER_MM)
             for _ in 1:100_000
     ]
-    append!(cases, [
-        (0.0f0, -5 * FREEZING_ENERGY_PER_MM),  # no water
-        (3.0f0, 0.0f0),                        # no cold: snow at 0 °C
-        (0.0f0, 0.0f0),                        # neither
-        (2.0f0, -2 * FREEZING_ENERGY_PER_MM),  # exactly enough cold for the water
-    ])
+    append!(
+        cases, [
+            (0.0f0, -5 * FREEZING_ENERGY_PER_MM),  # no water
+            (3.0f0, 0.0f0),                        # no cold: snow at 0 °C
+            (0.0f0, 0.0f0),                        # neither
+            (2.0f0, -2 * FREEZING_ENERGY_PER_MM),  # exactly enough cold for the water
+        ]
+    )
 
     # Rounding allowed in the two balances. Each Float32 operation rounds its result by at
     # most half a rounding step, `eps(Float32) / 2` times its size, so `operations` steps
@@ -156,31 +158,36 @@ typical (median) day among those that fit the case, in cells with a mean January
 temperature below -5 °C. Rounded for readability.
 """
 const INDUS_WEATHER = (;
-    rain_on_snow = (;  # 1979-05-01, cell at 35.12 °N 69.96 °E; 10645 cell-days fit
+    rain_on_snow = (;
+        # 1979-05-01, cell at 35.12 °N 69.96 °E; 10645 cell-days fit
         precipitation = 14.2, air_temperature = 1.6,
         sunlight = 345, sky_radiation = 256, air_pressure = 66.8,
         vapor_pressure = 0.62, wind_speed = 1.5, day_of_year = 121,
         latitude = 35.12, annual_precipitation = 734,
     ),
-    cold_day = (;  # 1979-02-11, cell at 34.79 °N 75.79 °E; 640806 cell-days fit
+    cold_day = (;
+        # 1979-02-11, cell at 34.79 °N 75.79 °E; 640806 cell-days fit
         precipitation = 0.0, air_temperature = -16.3,
         sunlight = 178, sky_radiation = 202, air_pressure = 59.9,
         vapor_pressure = 0.21, wind_speed = 0.7, day_of_year = 42,
         latitude = 34.79, annual_precipitation = 750,
     ),
-    melt_day = (;  # 1979-05-29, cell at 35.38 °N 69.21 °E; 392695 cell-days fit
+    melt_day = (;
+        # 1979-05-29, cell at 35.38 °N 69.21 °E; 392695 cell-days fit
         precipitation = 0.0, air_temperature = 8.1,
         sunlight = 342, sky_radiation = 239, air_pressure = 72.9,
         vapor_pressure = 0.6, wind_speed = 2.0, day_of_year = 149,
         latitude = 35.38, annual_precipitation = 476,
     ),
-    snowfall = (;  # 1979-03-20, cell at 35.62 °N 72.38 °E; 44717 cell-days fit
+    snowfall = (;
+        # 1979-03-20, cell at 35.62 °N 72.38 °E; 44717 cell-days fit
         precipitation = 12.3, air_temperature = -8.3,
         sunlight = 222, sky_radiation = 251, air_pressure = 62.1,
         vapor_pressure = 0.59, wind_speed = 0.7, day_of_year = 79,
         latitude = 35.62, annual_precipitation = 793,
     ),
-    frost = (;  # 1979-01-11, cell at 35.62 °N 70.88 °E; 182724 cell-days fit
+    frost = (;
+        # 1979-01-11, cell at 35.62 °N 70.88 °E; 182724 cell-days fit
         precipitation = 0.0, air_temperature = -19.9,
         sunlight = 136, sky_radiation = 192, air_pressure = 59.6,
         vapor_pressure = 0.18, wind_speed = 0.6, day_of_year = 11,
@@ -380,7 +387,7 @@ end
 
 @testset "Sublimation is counted once in the total evapotranspiration" begin
     # One cell of four tiles: two elevation bands (1/4 and 3/4 of the cell), each with two
-    # vegetation types (1/2 each). 
+    # vegetation types (1/2 each).
     tiles = mGV.Tiles([0.25 0.75], [0.5 0.5])
     share = [0.5 * 0.25, 0.5 * 0.25, 0.5 * 0.75, 0.5 * 0.75]  # each tile's share of the cell
     model = (;
