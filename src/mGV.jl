@@ -155,6 +155,7 @@ function Model(config_file::AbstractString; backend = "auto")
         vegetation_parameters,
         monthly_vegetation_parameters,
         month(clock.time),
+        canopy_variables.water_storage,
     )
 
     derive_soil_parameters!(soil_parameters)
@@ -268,6 +269,7 @@ end
             model.vegetation_parameters,
             model.monthly_vegetation_parameters,
             month(model.clock.time),
+            model.canopy_variables.water_storage,
         )
     end
     return nothing
