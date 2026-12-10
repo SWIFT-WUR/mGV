@@ -1,4 +1,4 @@
-using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE, RHOFW,
+using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE,
     K_L, EMISSIVITY, T_FREEZE, DAY_SEC, MIN_RAIN_TEMP, MAX_SNOW_TEMP,
     WIND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO, G, RHO_W, MM_IN_M, NEW_SNOW_DENSITY, MAX_NEW_SNOW_DENSITY,
     MM_PER_INCH, IN_PER_M, COMPACTION_DEPTH, COMPACTION_EXP, MAX_DAILY_COMPACTION,
@@ -170,7 +170,7 @@ Refreeze `water` (mm) with the cold content `cc` (J/m²) of its layer; return th
 water, the water left and the cold content left, which is exactly 0 once it is used up.
 """
 @inline function refreeze(water, cc)
-    J_PER_MM = LATICE * RHOFW / 1.0f3
+    J_PER_MM = LATICE * RHO_W / 1.0f3
     need = max(-cc, 0.0f0) / J_PER_MM
     frozen = min(need, water)
     cc_left = ifelse(need <= water, 0.0f0, min(cc + frozen * J_PER_MM, 0.0f0))
@@ -519,7 +519,7 @@ end
     # --------------------------------------------------------------------------
     # 5b. Phase Change and Liquid Generation
     # --------------------------------------------------------------------------
-    phase_melt = ifelse(has_swe & (melt_energy_at_zero > 0.0f0), melt_J / (LATICE * RHOFW) * 1.0f3, 0.0f0)
+    phase_melt = ifelse(has_swe & (melt_energy_at_zero > 0.0f0), melt_J / (LATICE * RHO_W) * 1.0f3, 0.0f0)
 
     # Clamp phase melt to available solid ice; rain on the pack is liquid, added below
     swe_ice = max(current_swe - p_rain_snowpack - c_surf_water - c_pack_water, 0.0f0)
