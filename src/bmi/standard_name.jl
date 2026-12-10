@@ -436,6 +436,26 @@ const standard_output_map = OrderedDict{String, ParameterMetadata}(
         tags = [:snow_variables],
         output_name = "snow_melt",
     ),
+    "land_vegetation_canopy_snow__liquid-equivalent_depth" => ParameterMetadata(;
+        lens = @optic(_.output_buffers.canopy_snow),
+        unit = Unit(; mm = 1),
+        description = "Snow held on the branches of tall vegetation",
+        gridtype = GRIDS["2D_grid"],
+        input = false,
+        output = true,
+        tags = [:snow_variables],
+        output_name = "canopy_snow",
+    ),
+    "land_vegetation_canopy_snow__sublimation" => ParameterMetadata(;
+        lens = @optic(_.output_buffers.canopy_sublimation),
+        unit = Unit(; mm = 1, d = -1),
+        description = "Sublimation of the snow on the branches of tall vegetation, negative for deposition",
+        gridtype = GRIDS["2D_grid"],
+        input = false,
+        output = true,
+        tags = [:snow_variables],
+        output_name = "canopy_sublimation",
+    ),
 )
 
 #TODO decide which ones to include

@@ -57,8 +57,10 @@ PhysConsts = (;
 @consts begin
     K_L::Float32 = 0.1
     VON_KARMAN::Float32 = 0.4
-    Z2::Float32 = 10.0
+    WIND_HEIGHT::Float32 = 10.0
+    DISPLACEMENT_HEIGHT_RATIO::Float32 = 0.67  # displacement height over canopy height [-]
     RI_CR::Float32 = 0.2
+    SOIL_ARCHITECTURAL_RESISTANCE::Float32 = 100.0
     EMISSIVITY::Float32 = 0.97
 
     # Thermal conductivity constants
@@ -71,10 +73,15 @@ PhysConsts = (;
     ORGANIC_FRAC::Float32 = 0.0
     BULK_DENS_ORG::Float32 = 0.0
     SOIL_DENS_ORG::Float32 = 0.0
+
+    # Canopy resistance constants; CANOPY_CLOSURE is the default of the [physics] setting canopy_closure
+    CANOPY_CLOSURE::Float32 = 4000.0     # Vapour pressure deficit at which the stomata close (Pa)
+    CANOPY_VPDMINFACTOR::Float32 = 0.1   # Smallest dry air factor [-]
+    CANOPY_RSMAX::Float32 = 5000.0       # Largest canopy resistance (s/m)
 end
 
 SimConsts = (;
-    K_L, VON_KARMAN, Z2, RI_CR, EMISSIVITY, KI, KW, KDRY_ORG, KS_ORG,
+    K_L, VON_KARMAN, WIND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO, RI_CR, EMISSIVITY, KI, KW, KDRY_ORG, KS_ORG,
     ORGANIC_FRAC, BULK_DENS_ORG, SOIL_DENS_ORG,
 )
 
@@ -91,6 +98,9 @@ SimConsts = (;
     NEW_SNOW_THRESH_MM::Float32 = 0.001    # Match TRACESNOW [mm]
     LIQUID_WATER_CAP::Float32 = 0.035    # Liquid water holding capacity fraction [-]
     MAX_SURFACE_SWE_MM::Float32 = 125.0    # Maximum snow water equivalent (SWE) in the surface layer [mm]
+    MIN_SNOW_ENERGY_BALANCE_MM::Float32 = 1.0    # Thinner snow gets no energy balance of its own [mm]
+    MIN_RAIN_TEMP::Float32 = -0.5    # Below this air temperature all precipitation is snow [°C]
+    MAX_SNOW_TEMP::Float32 = 0.5    # Above this air temperature all precipitation is rain [°C]
 
     # Thermodynamic properties
     VCPICE_WQ::Float32 = 2117.27  # Specific heat capacity of ice per water-equiv [J/(kg·K)]
@@ -101,7 +111,8 @@ end
 
 SnowConsts = (;
     NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B,
-    TRACESNOW_MM, NEW_SNOW_THRESH_MM, LIQUID_WATER_CAP, MAX_SURFACE_SWE_MM,
+    TRACESNOW_MM, NEW_SNOW_THRESH_MM, LIQUID_WATER_CAP, MAX_SURFACE_SWE_MM, MIN_SNOW_ENERGY_BALANCE_MM,
+    MIN_RAIN_TEMP, MAX_SNOW_TEMP,
     VCPICE_WQ, LATICE, RHOFW, DENSITY,
 )
 

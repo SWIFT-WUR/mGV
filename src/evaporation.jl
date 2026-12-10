@@ -26,6 +26,7 @@ function canopy_evap_physics(
     den_w = slope + gamma_val * (1.0f0 + rarc * inv_ra)
     den_rc = den_w + (gamma_val * rc * inv_ra)
 
+    # Wet canopy: pot_evap without the canopy resistance rc, only the architectural resistance rarc
     E_p_wet = pot_evap * (den_rc / max(den_w, 1.0f-6))
 
     # --- 4. VIC Evaporative Scaling (Branchless) ---
@@ -35,14 +36,12 @@ function canopy_evap_physics(
     #   Wratio: Evaluates the current canopy water storage as a fraction of its maximum capacity.
     #           It is safely clamped between 0.0 (completely dry) and 1.0 (fully wet).
     #
-    #   ra_ratio: Computes the aerodynamic resistance modifier.
-    #
     #   canopy_evap_star: Calculates the potential canopy evaporation scaled non-linearly
     #                     (to the 2/3rds power) based on how much water is currently present.
-    Wratio = clamp(ws / max(max_ws, 1.0f-6), 0.0f0, 1.0f0)
-    ra_ratio = ra / max(ra + rarc, 1.0f-6)
+    # Leaves that can hold no water have none to evaporate
+    Wratio = max_ws > 0.0f0 ? clamp(ws / max_ws, 0.0f0, 1.0f0) : 0.0f0
 
-    canopy_evap_star = fastpow(Wratio, 2.0f0 / 3.0f0) * E_p_wet * ra_ratio
+    canopy_evap_star = fastpow(Wratio, 2.0f0 / 3.0f0) * E_p_wet
 
     # --- 5. Fraction Calculation (f_n) ---
     # Determines what fraction of the timestep the canopy will be evaporating.
@@ -160,6 +159,25 @@ function update_canopy_evaporation!(model::Model)
     return nothing
 end
 
+"""
+Canopy resistance (s/m): `rmin` per leaf area, divided by stress factors between 0 and 1
+for dry soil (`soil_moisture_factor`), cold (`tair`, °C) and dry air (`vpd`, Pa), so it
+rises as they fall; multiplied by a sunlight factor of 1 or more (`net_short` against
+`radiation_limit`, W/m²); and capped at `CANOPY_RSMAX`. The stomata close at a vapour pressure
+deficit of `canopy_closure` (Pa, a `[physics]` setting).
+"""
+function canopy_resistance(rmin, lai, soil_moisture_factor, tair, vpd, net_short, radiation_limit, canopy_closure)
+    (; CANOPY_VPDMINFACTOR, CANOPY_RSMAX) = Constants
+    sunlight_ratio = net_short / radiation_limit
+    sunlight_factor = (1.0f0 + sunlight_ratio) / (sunlight_ratio + rmin / CANOPY_RSMAX)
+    # Temperature factor (Wigmosta et al., 1994): 1 at 25 °C, 0 at 0 and 50 °C
+    t_factor = max(1.0f0 - ((tair - 25.0f0) / 25.0f0)^2, 1.0f-10)
+    vpd_factor = max(1.0f0 - vpd / canopy_closure, CANOPY_VPDMINFACTOR)
+    return min(
+        rmin / (lai * soil_moisture_factor * t_factor * vpd_factor) * sunlight_factor, CANOPY_RSMAX
+    )
+end
+
 @kernel inbounds = true function transpiration_kernel!(
         # Outputs
         transpiration_full,
@@ -175,6 +193,16 @@ end
         cv_gpu,
         f_n,
         AreaFract,
+        aerodynamic_resistance,
+        architectural_resistance,
+        minimum_resistance,
+        radiation_limit,
+        lai,
+        canopy_coverage,
+        albedo,
+        shortwave_gpu,  # per cell: incoming shortwave radiation [W/m²]
+        elevation,      # per cell [m]
+        canopy_closure,  # vapour pressure deficit at which the stomata close [Pa]
         tair_gpu,    # per cell: air temperature [°C] (for Tfactor)
         vp_gpu,      # per cell: vapour pressure [kPa] (for VPDfactor)
         overstory,
@@ -194,6 +222,7 @@ end
         EPS = 1.0f-9
         ZERO = 0.0f0
         ONE = 1.0f0
+        (; G_COEFF, P_STD) = Constants
 
         # --- 1. SOIL STRESS (g1, g2) ---
         # Load Layer 1
@@ -227,8 +256,6 @@ end
         moist1_wet = W1 >= Wcr1
         moist2_wet = W2 >= Wcr2
 
-        g_sw_veg = ifelse(share_moist, ONE, clamp((f1 * g1 + f2 * g2) / (f1 + f2 + EPS), ZERO, ONE))
-
         # --- Canopy Wetness / Dry Time Factor ---
         ws = water_storage[t]
         max_ws = max_water_storage[t]
@@ -241,34 +268,48 @@ end
 
         dry_time_factor = ifelse(k == nveg, ONE, dry_time_factor)
 
-        # --- Jarvis temperature + VPD factor for transpiration ---
-        # Tfactor: reduces transpiration in cold/hot extremes (max=1 at T=25°C)
-        # VPDfactor: CANOPY_CLOSURE=13000 Pa. Using tair_grid for PE slope
-        # gives better transpiration distribution (95.3% in run49).
+        # --- Penman-Monteith with the canopy resistance ---
+        # Bare soil and vegetation without leaves do not transpire
+        lai_t = lai[t]
+        no_leaves = (k == nveg) | (lai_t == ZERO)
+
         tair_c_v = tair_gpu[i]
-        Tfactor_raw = 0.08f0 * tair_c_v - 0.0016f0 * tair_c_v * tair_c_v
-        Tfact = Tfactor_raw < 1.0f-10 ? 1.0f-10 : (Tfactor_raw > ONE ? ONE : Tfactor_raw)
-        svp_val_t = SVP_A * exp((SVP_B * tair_c_v) / (SVP_C + tair_c_v))  # kPa
-        vpd_pa_t = max(svp_val_t - vp_gpu[i], 0.0f0) * PA_PER_KPA  # Pa
-        raw_vpd_t = 1.0f0 - vpd_pa_t / 13000.0f0
-        VPDfact = raw_vpd_t < 0.7f0 ? 0.7f0 : (raw_vpd_t > ONE ? ONE : raw_vpd_t)
-        rc_factor = Tfact * VPDfact
+        rmin = minimum_resistance[t]
+        ra = aerodynamic_resistance[t]
+        slope = calculate_svp_slope(tair_c_v)
+        elev = elevation[i]
+        gamma = G_COEFF * P_STD * exp(-elev / calculate_scale_height(tair_c_v, elev)) /
+            calculate_latent_heat(tair_c_v)
+        # Penman-Monteith denominator: d0 + d1 * rc for canopy resistance rc
+        d0 = slope + gamma * (ONE + architectural_resistance[t] / ra)
+        d1 = gamma / ra
+        # pe was computed with rc = rmin / LAI; only the denominator changes with rc
+        pe_numerator = pe * (d0 + d1 * rmin / max(lai_t, 1.0f-6))
+
+        vpd = calculate_vpd(tair_c_v, vp_gpu[i])
+        net_short = (ONE - albedo[t]) * shortwave_gpu[i]
+        # Leaf area of the vegetated part of the tile
+        lai_local = lai_t / canopy_coverage[t]
+        rc_moist = canopy_resistance(rmin, lai_local, ONE, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure)
+        rc1 = canopy_resistance(rmin, lai_local, g1, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure)
+        rc2 = canopy_resistance(rmin, lai_local, g2, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure)
+
+        # Moist root zone: one resistance without soil stress; dry: one per layer
+        weight1 = ifelse(g1 > ZERO, f1 * pe_numerator / (d0 + d1 * rc1), ZERO)
+        weight2 = ifelse(g2 > ZERO, f2 * pe_numerator / (d0 + d1 * rc2), ZERO)
+        demand = ifelse(share_moist, pe_numerator / (d0 + d1 * rc_moist), weight1 + weight2)
 
         # --- low vegetation under the snowpack does not transpire (as VIC); overstory is not buried ---
         buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
         # --- Transpiration Calculation ---
         # Output aggregation in io_writer sums trans_val directly (no extra Cv weight).
-        trans_val = clamp(cv * dry_time_factor * pe * g_sw_veg * rc_factor * (ONE - buried_frac), ZERO, Inf32)
+        trans_val = clamp(cv * dry_time_factor * demand * (ONE - buried_frac), ZERO, Inf32)
 
         # =========================================================
         # --- Layer Apportionment (E1, E2) without branching ---
         # =========================================================
         # If moisture is limited in one layer, roots can pull from another.
-
-        # Setup base root + moisture weights
-        weight1 = f1 * g1  # root fraction * moisture stress factor
-        weight2 = f2 * g2
         total_weight = weight1 + weight2 + EPS
 
         # Option A: Standard Weighted Apportionment
@@ -311,9 +352,9 @@ end
         e1_val = ifelse(share_moist, e1_shared_total, e1_weighted_demand)
         e2_val = ifelse(share_moist, e2_shared_total, e2_weighted_demand)
 
-        trans_val = ifelse(k == nveg, ZERO, trans_val)
-        e1_val = ifelse(k == nveg, ZERO, e1_val)
-        e2_val = ifelse(k == nveg, ZERO, e2_val)
+        trans_val = ifelse(no_leaves, ZERO, trans_val)
+        e1_val = ifelse(no_leaves, ZERO, e1_val)
+        e2_val = ifelse(no_leaves, ZERO, e2_val)
 
         # --- WRITE OUTPUTS ---
         transpiration_full[t] = trans_val
@@ -327,8 +368,13 @@ end
 
 function update_transpiration!(model::Model)
 
-    (; air_temperature, vapor_pressure) = model.forcing_variables
-    (; potential_evaporation) = model.surface_energy_variables
+    (; air_temperature, vapor_pressure, shortwave_down) = model.forcing_variables
+    (; potential_evaporation, aerodynamic_resistance) = model.surface_energy_variables
+    (;
+        lai, canopy_coverage, albedo, minimum_resistance, architectural_resistance, radiation_limit,
+    ) = model.vegetation_parameters
+    (; elevation) = model.grid_parameters
+    (; canopy_closure) = model.config.physics
     (;
         water_storage, maximum_water_storage, transpiration,
         transpiration_layers, wet_fraction,
@@ -357,6 +403,16 @@ function update_transpiration!(model::Model)
         vegetation_fraction,
         wet_fraction,
         snow_band_area_fraction,
+        aerodynamic_resistance,
+        architectural_resistance,
+        minimum_resistance,
+        radiation_limit,
+        lai,
+        canopy_coverage,
+        albedo,
+        shortwave_down,
+        elevation,
+        canopy_closure,
         air_temperature,
         vapor_pressure,
         overstory,
@@ -373,28 +429,67 @@ end
 
 @kernel inbounds = true function water_canopy_storage_kernel!(
         throughfall, water_storage,
-        @Const(maximum_water_storage), @Const(canopy_evaporation),
+        @Const(maximum_water_storage), canopy_evaporation,
         @Const(band_precipitation), @Const(canopy_coverage), @Const(band),
-        @Const(overstory), @Const(snow_coverage)
+        @Const(overstory), @Const(snow_coverage),
+        snow_storage, @Const(band_air_temperature), enable_snow
     )
+    (; K_L, MIN_SNOW_ENERGY_BALANCE_MM) = Constants
     t = @index(Global, Linear)
 
-    w = water_storage[t]
-    mx = maximum_water_storage[t]
-    e = canopy_evaporation[t]
-    p = band_precipitation[band[t]]
-    c = canopy_coverage[t]
+    # Units: leaf water is in mm per canopy area; branch snow and throughfall are in mm per
+    # tile area. Multiplying by `cover` converts the first to the second.
+    cover = canopy_coverage[t]
+    leaf_water = water_storage[t]
+    leaf_capacity = maximum_water_storage[t]  # K_L * LAI / cover
+    precip = band_precipitation[band[t]]
     buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
-    # Leaves above the snow: the storage catches precipitation, the overflow falls through.
-    # Throughfall = (excess * coverage) + (precipitation * (1 - coverage)), with the
-    # excess computed from the old storage: max(0, (W + P - E) - Wm)
-    throughfall_open = (max(0.0f0, w + p - e - mx) * c) + (p * (1.0f0 - c))
-    storage_open = clamp(w + p - e, 0.0f0, mx)
+    # --- Snow on the branches of tall vegetation ---
+    # It is stored per tile area: the amount does not change when the monthly canopy coverage does
+    tair = band_air_temperature[band[t]]
+    is_tall = enable_snow & (overstory[t] > 0.5f0)
+    snowfall = ifelse(is_tall, precip * (1.0f0 - rain_fraction(tair)), 0.0f0)
+    rain = precip - snowfall
 
-    # Leaves under the snow: nothing is caught, all precipitation and the stored
-    # water (per canopy area, hence * c) go to the snowpack
-    throughfall_buried = p + w * c
+    # The branches hold 0.5 mm per unit of leaf area below -3 °C, rising to 4 times that
+    # above -1 °C, where the snow is sticky
+    lai = leaf_capacity * cover / K_L
+    stickiness = clamp(1.5f0 * tair + 5.5f0, 1.0f0, 4.0f0)
+    snow_capacity = 0.5f0 * lai * stickiness
+
+    # The fuller the branches, the smaller the share they catch of the snowfall on the canopy,
+    # and never more than the room left
+    branch_snow = snow_storage[t]
+    empty_share = 1.0f0 - branch_snow / snow_capacity
+    room = snow_capacity - branch_snow
+    caught = empty_share * snowfall * cover
+    caught = ifelse(snow_capacity > 0.0f0, max(min(caught, room), 0.0f0), 0.0f0)
+    branch_snow += caught
+
+    # On a day without snowfall, branch snow too thin for its own energy balance falls off
+    too_thin = branch_snow < MIN_SNOW_ENERGY_BALANCE_MM * cover
+    fallen = ifelse((snowfall == 0.0f0) & too_thin, branch_snow, 0.0f0)
+    branch_snow -= fallen
+    snow_storage[t] = branch_snow
+
+    # Leaves that carry snow do not evaporate
+    evap = ifelse(branch_snow > 0.0f0, 0.0f0, canopy_evaporation[t])
+    canopy_evaporation[t] = evap
+
+    # --- Leaves above the snowpack ---
+    # Rain the leaves cannot hold drips off (per canopy area)
+    drip = max(0.0f0, leaf_water + rain - evap - leaf_capacity)
+    # Under the canopy: the drip and the snowfall, minus what the branches caught, plus what fell off
+    under_canopy = (drip + snowfall) * cover - caught + fallen
+    # Beside the canopy: all precipitation reaches the ground
+    beside_canopy = precip * (1.0f0 - cover)
+    throughfall_open = under_canopy + beside_canopy
+    storage_open = clamp(leaf_water + rain - evap, 0.0f0, leaf_capacity)
+
+    # --- Leaves buried in the snowpack ---
+    # Nothing is caught: all precipitation and the leaf water go to the snowpack
+    throughfall_buried = precip + leaf_water * cover
 
     throughfall[t] = (1.0f0 - buried_frac) * throughfall_open + buried_frac * throughfall_buried
     water_storage[t] = (1.0f0 - buried_frac) * storage_open
@@ -402,9 +497,9 @@ end
 
 function update_water_canopy_storage!(model::Model)
     # Band-adjusted precipitation (Pfactor / AreaFract), not the grid-cell mean
-    (; band_precipitation) = model.snow_variables
+    (; band_precipitation, band_air_temperature) = model.snow_variables
     (;
-        water_storage, maximum_water_storage, throughfall, canopy_evaporation,
+        water_storage, maximum_water_storage, throughfall, canopy_evaporation, snow_storage,
     ) = model.canopy_variables
 
     (; canopy_coverage, overstory) = model.vegetation_parameters
@@ -414,7 +509,8 @@ function update_water_canopy_storage!(model::Model)
         throughfall, water_storage,
         maximum_water_storage, canopy_evaporation,
         band_precipitation, canopy_coverage, model.tiles.band,
-        overstory, snow_coverage;
+        overstory, snow_coverage,
+        snow_storage, band_air_temperature, model.config.enable_snow;
         ndrange = size(water_storage)
     )
     return nothing
@@ -423,7 +519,7 @@ end
 @kernel inbounds = true function total_evapotranspiration_kernel!(
         total_evapotranspiration, snow_sublimation,
         @Const(soil_evaporation), @Const(canopy_evaporation), @Const(transpiration),
-        @Const(sublimation), @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
+        @Const(sublimation), @Const(canopy_sublimation), @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
         @Const(cell_tiles), @Const(band)
     )
     i = @index(Global, Linear)
@@ -437,7 +533,8 @@ end
         acc += (
             canopy_evaporation[t] * vegetation_fraction[t] + transpiration[t]
         ) * canopy_coverage[t] * AreaFract[band[t]]
-        acc_sub += sublimation[t] * vegetation_fraction[t] * AreaFract[band[t]]
+        # Snow sublimation on the ground and on the branches
+        acc_sub += (sublimation[t] + canopy_sublimation[t]) * vegetation_fraction[t] * AreaFract[band[t]]
     end
     snow_sublimation[i] = acc_sub
     total_evapotranspiration[i] = acc + acc_sub
@@ -446,7 +543,7 @@ end
 # Eq. (23): Total evapotranspiration
 function update_total_evapotranspiration!(model)
     (; total_evapotranspiration, snow_sublimation) = model.surface_energy_variables
-    (; transpiration, canopy_evaporation) = model.canopy_variables
+    (; transpiration, canopy_evaporation, canopy_sublimation) = model.canopy_variables
     soil_evaporation = model.soil_variables.evaporation
     (; sublimation) = model.snow_variables
     (; vegetation_fraction, canopy_coverage) = model.vegetation_parameters
@@ -455,7 +552,7 @@ function update_total_evapotranspiration!(model)
     total_evapotranspiration_kernel!(get_backend(total_evapotranspiration))(
         total_evapotranspiration, snow_sublimation,
         soil_evaporation, canopy_evaporation, transpiration,
-        sublimation, vegetation_fraction, canopy_coverage, snow_band_area_fraction,
+        sublimation, canopy_sublimation, vegetation_fraction, canopy_coverage, snow_band_area_fraction,
         model.tiles.cell_tiles, model.tiles.band;
         ndrange = size(total_evapotranspiration)
     )

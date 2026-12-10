@@ -18,9 +18,12 @@ struct VegetationParameters{T <: AbstractVector, M <: AbstractMatrix}
     # Static
     root_fraction::M
     vegetation_fraction::T
+    radiation_limit::T
     minimum_resistance::T
     architectural_resistance::T
-    overstory::T                 # 1 = tall vegetation above the snow, 0 = can be buried
+    overstory::T  # 1 = tall vegetation (trees), 0 = low
+    wind_attenuation::T  # decay of the wind speed down through the canopy [-]
+    radiation_attenuation::T  # decay of the radiation through the canopy, per unit of leaf area [-]
     # Active monthly values
     displacement_height::T
     roughness_length::T
@@ -186,9 +189,12 @@ function read_parameters(config::Cfg, domain::Domain)
     veg_params = VegetationParameters(
         readtiles(ds_params, config.input.names.root_fraction, 0.0),
         to_tiles(tiles, vegetation_fraction),
+        readtiles(ds_params, config.input.names.radiation_limit, 0.0),
         readtiles(ds_params, config.input.names.minimum_resistance, 0.0),
         readtiles(ds_params, config.input.names.architectural_resistance, 0.0),
         readtiles(ds_params, config.input.names.overstory, 0.0),
+        readtiles(ds_params, config.input.names.wind_attenuation, 0.0),
+        readtiles(ds_params, config.input.names.radiation_attenuation, 0.0),
         current_month_buffer(monthly_veg_params.displacement_height),
         current_month_buffer(monthly_veg_params.roughness_length),
         current_month_buffer(monthly_veg_params.lai),

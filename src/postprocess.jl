@@ -16,10 +16,12 @@ end
 
 @kernel inbounds = true function fused_postprocess_kernel!(
         pe_out, nr_out, tr_out, ce_out, ws_out, # Per-cell outputs
+        cs_out, csub_out,                       # Per-cell snow on the branches and its sublimation
         swe_out, sc_out, sm_out,                # Per-cell snow outputs
         salb_out, sts_out, tsurf_out,           # Per-cell snow-weighted outputs
         @Const(pe_in), @Const(nr_in),       # Per-tile inputs
         @Const(tr_in), @Const(ce_in), @Const(ws_in), # Per-tile inputs
+        @Const(cs_in), @Const(csub_in),     # Per-tile inputs
         @Const(swe_in), @Const(sc_in), @Const(sm_in), # Per-tile snow inputs
         @Const(salb_in), @Const(sts_in),    # Per-tile snow inputs
         @Const(tsurf_in),                   # Per-cell surface temperature
@@ -41,6 +43,8 @@ end
     acc_tr = 0.0f0
     acc_ce = 0.0f0
     acc_ws = 0.0f0
+    acc_cs = 0.0f0
+    acc_csub = 0.0f0
 
     acc_swe = 0.0f0
     acc_sc = 0.0f0
@@ -64,6 +68,8 @@ end
         acc_tr = add_weighted(acc_tr, tr_out, tr_in, t, w_cov * w_af, threshold) # tr is weighted by coverage in physics
         acc_ce = add_weighted(acc_ce, ce_out, ce_in, t, w_total_cov, threshold)
         acc_ws = add_weighted(acc_ws, ws_out, ws_in, t, w_total_cov, threshold)
+        acc_cs = add_weighted(acc_cs, cs_out, cs_in, t, w_total, threshold)
+        acc_csub = add_weighted(acc_csub, csub_out, csub_in, t, w_total, threshold)
 
         # Snow: sum_{b,v}(state[b,v] * Cv[v] * AreaFract[b])
         if want_swe
@@ -86,6 +92,8 @@ end
     maybe_store!(tr_out, i, ifelse(active, acc_tr, fill_val))
     maybe_store!(ce_out, i, ifelse(active, acc_ce, fill_val))
     maybe_store!(ws_out, i, ifelse(active, acc_ws, fill_val))
+    maybe_store!(cs_out, i, ifelse(active, acc_cs, fill_val))
+    maybe_store!(csub_out, i, ifelse(active, acc_csub, fill_val))
 
     # Land mask: cells without tiles (no vegetation or snow band area) → NaN
     land = cell_tiles[i + 1] > cell_tiles[i]
@@ -138,6 +146,8 @@ struct OutputBuffers{M}
     transpiration::Union{M, Nothing}
     canopy_evaporation::Union{M, Nothing}
     water_storage::Union{M, Nothing}
+    canopy_snow::Union{M, Nothing}
+    canopy_sublimation::Union{M, Nothing}
     snow_water_equivalent::Union{M, Nothing}
     snow_albedo::Union{M, Nothing}
     snow_surface_temperature::Union{M, Nothing}
@@ -161,6 +171,8 @@ function OutputBuffers(template::AbstractVector, selected_outputs, config::Cfg)
         buffer(@optic(_.output_buffers.transpiration)),
         buffer(@optic(_.output_buffers.canopy_evaporation)),
         buffer(@optic(_.output_buffers.water_storage)),
+        buffer(@optic(_.output_buffers.canopy_snow)),
+        buffer(@optic(_.output_buffers.canopy_sublimation)),
         buffer(@optic(_.output_buffers.snow_water_equivalent)),
         buffer(@optic(_.output_buffers.snow_albedo)),
         buffer(@optic(_.output_buffers.snow_surface_temperature)),
@@ -176,7 +188,7 @@ output or BMI).
 """
 function process_daily_outputs!(model)
     (; surface_temperature, potential_evaporation, net_radiation) = model.surface_energy_variables
-    (; transpiration, canopy_evaporation, water_storage) = model.canopy_variables
+    (; transpiration, canopy_evaporation, water_storage, snow_storage, canopy_sublimation) = model.canopy_variables
     (; snow_band_area_fraction) = model.grid_parameters
 
     (; snow_water_equivalent, melt) = model.snow_variables
@@ -192,7 +204,7 @@ function process_daily_outputs!(model)
     # Launch the Fused Kernel, writing the per-cell aggregates in one pass
     outputs = (
         out.potential_evaporation, out.net_radiation, out.transpiration,
-        out.canopy_evaporation, out.water_storage,
+        out.canopy_evaporation, out.water_storage, out.canopy_snow, out.canopy_sublimation,
         out.snow_water_equivalent, out.snow_coverage, out.snow_melt,
         out.snow_albedo, out.snow_surface_temperature, out.surface_temperature,
     )
@@ -201,6 +213,7 @@ function process_daily_outputs!(model)
         kernel_launcher!(
             outputs...,
             potential_evaporation, net_radiation, transpiration, canopy_evaporation, water_storage,
+            snow_storage, canopy_sublimation,
             snow_water_equivalent, snow_coverage, melt, snow_albedo, snow_surface_temperature,
             surface_temperature,
             canopy_coverage, vegetation_fraction, snow_band_area_fraction,

@@ -49,7 +49,12 @@ function new_snowpacks(
         clock = (; time = DateTime(2001, 1, 1)),
         tiles,
         snow_variables = snow,
-        canopy_variables = (; throughfall = zero_numbers()),
+        # No trees: nothing is held on a canopy and nothing shades the snow
+        canopy_variables = (;
+            throughfall = zero_numbers(), snow_storage = zero_numbers(), water_storage = zero_numbers(),
+            canopy_sublimation = zero_numbers(), maximum_water_storage = zero_numbers(),
+        ),
+        surface_energy_variables = (; aerodynamic_resistance = zero_numbers(), surface_temperature = zero_numbers()),
         forcing_variables = mGV.ForcingVariables(
             precipitation = zero_numbers(), air_temperature = zero_numbers(),
             wind_speed = zero_numbers(), vapor_pressure = zero_numbers(),
@@ -61,7 +66,11 @@ function new_snowpacks(
             annual_precipitation = numbers(annual_precipitation),  # [mm]
             latitude = numbers(latitude),
         ),
-        vegetation_parameters = (; vegetation_fraction = numbers(1)),
+        vegetation_parameters = (;
+            vegetation_fraction = numbers(1), canopy_coverage = zero_numbers(), overstory = zero_numbers(),
+            radiation_attenuation = zero_numbers(), lai = zero_numbers(), roughness_length = zero_numbers(),
+            displacement_height = zero_numbers(), wind_attenuation = zero_numbers(),
+        ),
     )
 end
 
@@ -396,7 +405,10 @@ end
             total_evapotranspiration = zeros(Float32, 1), snow_sublimation = zeros(Float32, 1),
         ),
         soil_variables = (; evaporation = zeros(Float32, 1)),
-        canopy_variables = (; transpiration = zeros(Float32, 4), canopy_evaporation = zeros(Float32, 4)),
+        canopy_variables = (;
+            transpiration = zeros(Float32, 4), canopy_evaporation = zeros(Float32, 4),
+            canopy_sublimation = zeros(Float32, 4),  # no snow on branches
+        ),
         snow_variables = (; sublimation = zeros(Float32, 4)),
         vegetation_parameters = (; vegetation_fraction = fill(0.5f0, 4), canopy_coverage = ones(Float32, 4)),
         grid_parameters = (; snow_band_area_fraction = Float32[0.25, 0.75]),
