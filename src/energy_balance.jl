@@ -1,4 +1,4 @@
-using .Constants: T_FREEZE, PA_PER_KPA, P_STD, C_P_AIR, DAY_SEC
+using .Constants: T_FREEZE, PA_PER_KPA, P_STD, C_P_AIR, DAY_SEC, SOIL_ARCHITECTURAL_RESISTANCE
 
 @kernel inbounds = true function band_forcings_kernel!(
         band_air_temperature, band_precipitation,
@@ -46,10 +46,10 @@ end
 """
 Function containing the aerodynamic resistance computation of a single tile.
 """
-function aerodynamic_kernel(z0, d0, tsurf, tair, wind, Z2, Kt, gt, Tf, Ric, z_floor, d_floor, w_floor, L2_min, ra_min, ra_max)
+function aerodynamic_kernel(z0, d0, tsurf, tair, wind, wind_height, Kt, gt, Tf, Ric, z_floor, d_floor, w_floor, L2_min, ra_min, ra_max)
     # 1. Roughness & Effective Height
     rough = max(z0, z_floor)
-    d_eff = max(Z2 - d0, d_floor)
+    d_eff = max(wind_height - d0, d_floor)
 
     # 2. Log-law terms
     ratio = clamp(d_eff / rough, 1.0f-6, 1.0f6)
@@ -78,13 +78,35 @@ function aerodynamic_kernel(z0, d0, tsurf, tair, wind, Z2, Kt, gt, Tf, Ric, z_fl
     return clamp(ra_val, ra_min, ra_max)
 end
 
+"""
+Aerodynamic resistance (s/m) of tall vegetation: the wind follows a log profile above the
+canopy and decays exponentially within it. The wind forcing is taken at its measurement
+height `WIND_HEIGHT` above the canopy (above displacement height + roughness length), not above the
+ground.
+"""
+function overstory_resistance(roughness, displacement, wind_attenuation, wind)
+    (; WIND_HEIGHT, VON_KARMAN, DISPLACEMENT_HEIGHT_RATIO) = Constants
+    canopy_height = displacement / DISPLACEMENT_HEIGHT_RATIO
+    # The rough layer reaches above the canopy by half the distance from the displacement height to the top
+    rough_layer_top = 1.5f0 * canopy_height - 0.5f0 * displacement
+    forcing_height = WIND_HEIGHT + roughness  # of the wind forcing, above the displacement height
+    ra = log(forcing_height / roughness) / VON_KARMAN^2 * (
+        canopy_height / (wind_attenuation * (rough_layer_top - displacement)) *
+            (exp(wind_attenuation * (1.0f0 - (displacement + roughness) / canopy_height)) - 1.0f0) +  # within the canopy
+            (rough_layer_top - canopy_height) / (rough_layer_top - displacement) +  # the rough layer above it
+            log(forcing_height / (rough_layer_top - displacement))  # from there up to the wind forcing
+    )
+    return ra / wind
+end
+
 @kernel inbounds = true function aerodynamic_resistance_kernel!(
         aerodynamic_resistance,
         @Const(roughness_length), @Const(displacement_height), @Const(bare_roughness),
+        @Const(overstory), @Const(wind_attenuation),
         @Const(surface_temperature), @Const(air_temperature), @Const(wind_speed),
         @Const(cell), @Const(veg), nveg
     )
-    (; Z2, VON_KARMAN, G, T_FREEZE, RI_CR) = Constants
+    (; WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR) = Constants
     t = @index(Global, Linear)
     i = cell[t]
 
@@ -101,19 +123,26 @@ end
     # Bare soil (the last vegetation type) has the roughness of the soil
     z0 = veg[t] == nveg ? Float32(bare_roughness[i]) : Float32(roughness_length[t])
 
-    aerodynamic_resistance[t] = aerodynamic_kernel(
-        z0,
-        displacement_height[t],
-        surface_temperature[i],
-        air_temperature[i],
-        wind_speed[i],
-        Z2, VON_KARMAN, G, T_FREEZE, RI_CR,
-        z_floor, d_floor, w_floor, L2_min, ra_min, ra_max
-    )
+    if overstory[t] > 0.5f0
+        # Tall vegetation: the wind profile above and within the canopy, without stability correction
+        aerodynamic_resistance[t] = overstory_resistance(
+            z0, displacement_height[t], wind_attenuation[t], max(wind_speed[i], w_floor)
+        )
+    else
+        aerodynamic_resistance[t] = aerodynamic_kernel(
+            z0,
+            displacement_height[t],
+            surface_temperature[i],
+            air_temperature[i],
+            wind_speed[i],
+            WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
+            z_floor, d_floor, w_floor, L2_min, ra_min, ra_max
+        )
+    end
 end
 
 function update_aerodynamic_resistance!(model)
-    (; displacement_height, roughness_length) = model.vegetation_parameters
+    (; displacement_height, roughness_length, overstory, wind_attenuation) = model.vegetation_parameters
     (; surface_temperature, aerodynamic_resistance) = model.surface_energy_variables
     (; air_temperature, wind_speed) = model.forcing_variables
     (; bare_roughness) = model.soil_parameters
@@ -121,7 +150,7 @@ function update_aerodynamic_resistance!(model)
 
     aerodynamic_resistance_kernel!(get_backend(aerodynamic_resistance))(
         aerodynamic_resistance,
-        roughness_length, displacement_height, bare_roughness,
+        roughness_length, displacement_height, bare_roughness, overstory, wind_attenuation,
         surface_temperature, air_temperature, wind_speed,
         tiles.cell, tiles.veg, tiles.nveg;
         ndrange = size(aerodynamic_resistance)
@@ -222,6 +251,9 @@ end
         architectural_resistance,
         minimum_resistance,
         lai,
+        canopy_coverage,
+        radiation_attenuation,
+        for_soil,
         cell_tiles,
         veg,
         nveg
@@ -250,7 +282,15 @@ end
 
     for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
         ra = aerodynamic_resistance[t]
-        if veg[t] < nveg && lai[t] > 0.0f0
+        radiation = net_radiation[t]
+        if for_soil
+            # Soil between the plants: no canopy resistance, and the radiation that comes through
+            # the gaps in the canopy and through its leaves (lai is per tile area, hence / coverage)
+            coverage = canopy_coverage[t]
+            radiation *= coverage > 0.0f0 ?
+                1.0f0 - coverage + coverage * exp(-radiation_attenuation[t] * lai[t] / coverage) : 1.0f0
+            resistance_ratio = SOIL_ARCHITECTURAL_RESISTANCE / ra  # both in s/m
+        elseif veg[t] < nveg && lai[t] > 0.0f0
             # Vegetation: canopy resistance without water stress (rmin / LAI)
             resistance_ratio = (
                 (minimum_resistance[t] / max(lai[t], EPS)) +
@@ -263,7 +303,7 @@ end
 
         potential_evaporation[t] = max(
             (
-                (slope * (net_radiation[t] * DAY_SEC) + (air_dens_term / ra)) /
+                (slope * (radiation * DAY_SEC) + (air_dens_term / ra)) /
                     (latent_heat * (slope + gamma * (1.0f0 + resistance_ratio)))
             ), 0.0f0
         )
@@ -275,12 +315,12 @@ function calculate_potential_evaporation!(
         grid_parameters::GridParameters,
         forcing_variables::ForcingVariables,
         surface_energy_variables::SurfaceEnergyVariables,
-        architectural_resistance,
-        minimum_resistance,
-        lai,
-        tiles::Tiles
+        vegetation_parameters::VegetationParameters,
+        tiles::Tiles;
+        for_soil::Bool = false
     )
     (; elevation) = grid_parameters
+    (; architectural_resistance, minimum_resistance, lai, canopy_coverage, radiation_attenuation) = vegetation_parameters
     (; net_radiation, aerodynamic_resistance) = surface_energy_variables
     (; air_temperature, surface_pressure, vapor_pressure) = forcing_variables
 
@@ -295,6 +335,9 @@ function calculate_potential_evaporation!(
         architectural_resistance,
         minimum_resistance,
         lai,
+        canopy_coverage,
+        radiation_attenuation,
+        for_soil,
         tiles.cell_tiles,
         tiles.veg,
         tiles.nveg,
@@ -326,9 +369,7 @@ function update_energy_balance!(model::Model)
         model.grid_parameters,
         model.forcing_variables,
         model.surface_energy_variables,
-        model.vegetation_parameters.architectural_resistance,
-        model.vegetation_parameters.minimum_resistance,
-        model.vegetation_parameters.lai,
+        model.vegetation_parameters,
         model.tiles,
     )
 
@@ -346,10 +387,9 @@ function update_energy_balance!(model::Model)
         model.grid_parameters,
         model.forcing_variables,
         model.surface_energy_variables,
-        model.vegetation_parameters.architectural_resistance,
-        model.vegetation_parameters.minimum_resistance,
-        model.vegetation_parameters.lai,
-        model.tiles,
+        model.vegetation_parameters,
+        model.tiles;
+        for_soil = true,
     )
     return nothing
 end
