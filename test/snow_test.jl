@@ -6,7 +6,7 @@ using mGV
 # Tests of the snow model (`update_snow!` in src/snow.jl)
 
 "Energy released when 1 mm of water freezes [J/m²]."
-const FREEZING_ENERGY_PER_MM = mGV.LATICE * mGV.RHOFW / 1.0f3
+const FREEZING_ENERGY_PER_MM = mGV.LATICE * mGV.RHO_W / 1.0f3
 
 "Cold content [J/m²] of `swe` mm of snow at `temperature` °C."
 cold_content_of(swe, temperature) = mGV.VCPICE_WQ * swe * temperature

@@ -105,15 +105,28 @@ SimConsts = (;
     # Thermodynamic properties
     VCPICE_WQ::Float32 = 2117.27  # Specific heat capacity of ice per water-equiv [J/(kg·K)]
     LATICE::Float32 = 334000.0 # Latent heat of fusion for water [J/kg]
-    RHOFW::Float32 = 1000.0   # Density of fresh water [kg/m³]
     DENSITY::Float32 = 250.0    # Typical density of the snowpack [kg/m³]
+
+    # Snow compaction (Bras, 1990; settling from SNTHRM89)
+    NEW_SNOW_DENSITY::Float32 = 50.0         # Density of new snow at or below 0 °F [kg/m³]
+    MAX_NEW_SNOW_DENSITY::Float32 = 400.0    # Highest density of new snow [kg/m³]
+    MM_PER_INCH::Float32 = 25.4              # Millimetres per inch
+    IN_PER_M::Float32 = 39.37                # Inches per metre
+    COMPACTION_DEPTH::Float32 = 10.0         # Depth scale of the compaction by new snow [inch]
+    COMPACTION_EXP::Float32 = 0.35           # Exponent of the compaction by new snow [-]
+    MAX_DAILY_COMPACTION::Float32 = 0.9      # Largest share of the depth lost to compaction in a day [-]
+    SNOW_VISCOSITY::Float32 = 3.6e6          # Viscosity of snow at 0 °C and zero density [N s/m²]
+    SNOW_VISCOSITY_TEMP::Float32 = 0.08      # Rise in viscosity per degree of cooling [1/°C]
+    SNOW_VISCOSITY_DENSITY::Float32 = 0.021  # Rise in viscosity with density [m³/kg]
 end
 
 SnowConsts = (;
     NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B,
     TRACESNOW_MM, NEW_SNOW_THRESH_MM, LIQUID_WATER_CAP, MAX_SURFACE_SWE_MM, MIN_SNOW_ENERGY_BALANCE_MM,
     MIN_RAIN_TEMP, MAX_SNOW_TEMP,
-    VCPICE_WQ, LATICE, RHOFW, DENSITY,
+    VCPICE_WQ, LATICE, DENSITY,
+    NEW_SNOW_DENSITY, MAX_NEW_SNOW_DENSITY, MM_PER_INCH, IN_PER_M, COMPACTION_DEPTH, COMPACTION_EXP,
+    MAX_DAILY_COMPACTION, SNOW_VISCOSITY, SNOW_VISCOSITY_TEMP, SNOW_VISCOSITY_DENSITY,
 )
 
 end
