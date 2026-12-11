@@ -166,15 +166,16 @@ Canopy resistance (s/m): `rmin` per leaf area, divided by stress factors between
 for dry soil (`soil_moisture_factor`), cold (`tair`, °C) and dry air (`vpd`, Pa), so it
 rises as they fall; multiplied by a sunlight factor of 1 or more (`net_short` against
 `radiation_limit`, W/m²); and capped at `CANOPY_RSMAX`. The stomata close at a vapour pressure
-deficit of `canopy_closure` (Pa, a `[physics]` setting).
+deficit of `canopy_closure` (Pa), and the dry air factor never falls below
+`canopy_vpd_min_factor` (both `[physics]` settings).
 """
-function canopy_resistance(rmin, lai, soil_moisture_factor, tair, vpd, net_short, radiation_limit, canopy_closure)
-    (; CANOPY_VPDMINFACTOR, CANOPY_RSMAX) = Constants
+function canopy_resistance(rmin, lai, soil_moisture_factor, tair, vpd, net_short, radiation_limit, canopy_closure, canopy_vpd_min_factor)
+    (; CANOPY_RSMAX) = Constants
     sunlight_ratio = net_short / radiation_limit
     sunlight_factor = (1.0f0 + sunlight_ratio) / (sunlight_ratio + rmin / CANOPY_RSMAX)
     # Temperature factor (Wigmosta et al., 1994): 1 at 25 °C, 0 at 0 and 50 °C
     t_factor = max(1.0f0 - ((tair - 25.0f0) / 25.0f0)^2, 1.0f-10)
-    vpd_factor = max(1.0f0 - vpd / canopy_closure, CANOPY_VPDMINFACTOR)
+    vpd_factor = max(1.0f0 - vpd / canopy_closure, canopy_vpd_min_factor)
     return min(
         rmin / (lai * soil_moisture_factor * t_factor * vpd_factor) * sunlight_factor, CANOPY_RSMAX
     )
@@ -205,6 +206,7 @@ end
         shortwave_gpu,  # per cell: incoming shortwave radiation [W/m²]
         elevation,      # per cell [m]
         canopy_closure,  # vapour pressure deficit at which the stomata close [Pa]
+        canopy_vpd_min_factor,  # smallest dry air factor [-]
         tair_gpu,    # per cell: air temperature [°C] (for Tfactor)
         vp_gpu,      # per cell: vapour pressure [kPa] (for VPDfactor)
         overstory,
@@ -292,9 +294,9 @@ end
         net_short = (ONE - albedo[t]) * shortwave_gpu[i]
         # Leaf area of the vegetated part of the tile
         lai_local = lai_t / canopy_coverage[t]
-        rc_moist = canopy_resistance(rmin, lai_local, ONE, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure)
-        rc1 = canopy_resistance(rmin, lai_local, g1, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure)
-        rc2 = canopy_resistance(rmin, lai_local, g2, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure)
+        rc_moist = canopy_resistance(rmin, lai_local, ONE, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure, canopy_vpd_min_factor)
+        rc1 = canopy_resistance(rmin, lai_local, g1, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure, canopy_vpd_min_factor)
+        rc2 = canopy_resistance(rmin, lai_local, g2, tair_c_v, vpd, net_short, radiation_limit[t], canopy_closure, canopy_vpd_min_factor)
 
         # Moist root zone: one resistance without soil stress; dry: one per layer
         weight1 = ifelse(g1 > ZERO, f1 * pe_numerator / (d0 + d1 * rc1), ZERO)
@@ -376,7 +378,7 @@ function update_transpiration!(model::Model)
         lai, canopy_coverage, albedo, minimum_resistance, architectural_resistance, radiation_limit,
     ) = model.vegetation_parameters
     (; elevation) = model.grid_parameters
-    (; canopy_closure) = model.config.physics
+    (; canopy_closure, canopy_vpd_min_factor) = model.config.physics
     (;
         water_storage, maximum_water_storage, transpiration,
         transpiration_layers, wet_fraction,
@@ -415,6 +417,7 @@ function update_transpiration!(model::Model)
         shortwave_down,
         elevation,
         canopy_closure,
+        canopy_vpd_min_factor,
         air_temperature,
         vapor_pressure,
         overstory,

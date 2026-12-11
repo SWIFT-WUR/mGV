@@ -29,3 +29,5 @@ wind_speed = "wind10"
 [physics]
 # Vapour pressure deficit at which the stomata close (Pa); this is the default
 # canopy_closure = 4000.0
+# Smallest dry air factor: the stomata never close further (-); this is the default
+# canopy_vpd_min_factor = 0.1
