@@ -1,20 +1,19 @@
 """Surface energy variables per cell (`M`), and per tile (`T`, see `Tiles`)."""
 struct SurfaceEnergyVariables{M <: AbstractVector, T <: AbstractVector}
     # State
-    surface_temperature::M
+    surface_temperature::M       # area-mean of `tile_surface_temperature`, for BMI only [°C]
+    tile_surface_temperature::T  # of the ground surface of the tile, from its energy balance without snow [°C]
 
     # Fluxes
     net_radiation::T
     potential_evaporation::T
     soil_potential_evaporation::T
     total_evapotranspiration::M
-    snow_sublimation::M
-    ground_heat_flux::M
+    ground_heat_flux::M          # area-mean of `tile_ground_heat_flux`, for output and BMI [W/m²]
+    tile_ground_heat_flux::T     # into the ground of the tile: conduction plus storage in layer 1 [W/m²]
 
     # Derived/intermediate
     aerodynamic_resistance::T
-    mean_albedo::M                       # tile-weighted albedo
-    effective_aerodynamic_resistance::M  # tile-weighted (inverse-sum) resistance
 
     # Errors
     energy_error::M
@@ -29,12 +28,11 @@ function SurfaceEnergyVariables(grid_dims, tile_dims)
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
-        zeros(Float32, grid_dims),
-        zeros(Float32, grid_dims),
-        zeros(Float32, grid_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
+        zeros(Float32, tile_dims),
+        zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims)
     )

@@ -103,7 +103,7 @@ end
         aerodynamic_resistance,
         @Const(roughness_length), @Const(displacement_height), @Const(bare_roughness),
         @Const(overstory), @Const(wind_attenuation),
-        @Const(surface_temperature), @Const(air_temperature), @Const(wind_speed),
+        @Const(tile_surface_temperature), @Const(air_temperature), @Const(wind_speed),
         @Const(cell), @Const(veg), nveg
     )
     (; WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR) = Constants
@@ -132,7 +132,7 @@ end
         aerodynamic_resistance[t] = aerodynamic_kernel(
             z0,
             displacement_height[t],
-            surface_temperature[i],
+            tile_surface_temperature[t],
             air_temperature[i],
             wind_speed[i],
             WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
@@ -143,7 +143,7 @@ end
 
 function update_aerodynamic_resistance!(model)
     (; displacement_height, roughness_length, overstory, wind_attenuation) = model.vegetation_parameters
-    (; surface_temperature, aerodynamic_resistance) = model.surface_energy_variables
+    (; tile_surface_temperature, aerodynamic_resistance) = model.surface_energy_variables
     (; air_temperature, wind_speed) = model.forcing_variables
     (; bare_roughness) = model.soil_parameters
     (; tiles) = model
@@ -151,7 +151,7 @@ function update_aerodynamic_resistance!(model)
     aerodynamic_resistance_kernel!(get_backend(aerodynamic_resistance))(
         aerodynamic_resistance,
         roughness_length, displacement_height, bare_roughness, overstory, wind_attenuation,
-        surface_temperature, air_temperature, wind_speed,
+        tile_surface_temperature, air_temperature, wind_speed,
         tiles.cell, tiles.veg, tiles.nveg;
         ndrange = size(aerodynamic_resistance)
     )
@@ -173,7 +173,7 @@ end
 
 @kernel inbounds = true function net_radiation_kernel!(
         net_radiation,
-        @Const(albedo), @Const(surface_temperature),
+        @Const(albedo), @Const(tile_surface_temperature),
         @Const(shortwave_down), @Const(longwave_down), @Const(cell),
         coverage, snow_albedo, snow_surface_temperature  # `nothing` to ignore snow
     )
@@ -182,7 +182,7 @@ end
     i = cell[t]
 
     eff_alb, eff_t = snow_blend(
-        albedo[t], surface_temperature[i],
+        albedo[t], tile_surface_temperature[t],
         coverage, snow_albedo, snow_surface_temperature, t
     )
 
@@ -203,11 +203,11 @@ function calculate_net_radiation!(
         tiles::Tiles
     )
     (; shortwave_down, longwave_down) = forcing_variables
-    (; surface_temperature, net_radiation) = surface_energy_variables
+    (; tile_surface_temperature, net_radiation) = surface_energy_variables
 
     net_radiation_kernel!(get_backend(net_radiation))(
         net_radiation,
-        albedo, surface_temperature,
+        albedo, tile_surface_temperature,
         shortwave_down, longwave_down, tiles.cell,
         nothing, nothing, nothing;
         ndrange = size(net_radiation)
@@ -226,12 +226,12 @@ function calculate_net_radiation!(
         tiles::Tiles
     )
     (; shortwave_down, longwave_down) = forcing_variables
-    (; surface_temperature, net_radiation) = surface_energy_variables
+    (; tile_surface_temperature, net_radiation) = surface_energy_variables
     (; coverage) = snow_variables
 
     net_radiation_kernel!(get_backend(net_radiation))(
         net_radiation,
-        albedo, surface_temperature,
+        albedo, tile_surface_temperature,
         shortwave_down, longwave_down, tiles.cell,
         coverage, snow_variables.albedo, snow_variables.surface_temperature;
         ndrange = size(net_radiation)

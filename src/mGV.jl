@@ -200,8 +200,8 @@ end
 @timeit_all to function update!(model::Model)
     # Initialize surface temperature on first timestep
     if model.clock.iteration == 0
-        model.surface_energy_variables.surface_temperature .=
-            model.forcing_variables.air_temperature
+        model.surface_energy_variables.tile_surface_temperature .=
+            view(model.forcing_variables.air_temperature, model.tiles.cell)
     end
 
     # Energy balance and atmospheric calculations

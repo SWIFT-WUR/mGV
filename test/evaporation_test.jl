@@ -51,7 +51,7 @@ end
     overstory = [1.0f0, 0.0f0]
     n = fill(0.5f0, 2)
     bare_roughness = [0.01f0]
-    tsurf = [15.0f0]
+    tsurf = fill(15.0f0, 2)  # per tile
     tair = [12.0f0]
     wind = [3.0f0]
     cell = Int32[1, 1]
@@ -67,7 +67,7 @@ end
     # The log law with stability correction, with the floors and bounds of the kernel
     (; WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR) = mGV.Constants
     @test ra[2] ≈ mGV.aerodynamic_kernel(
-        z0[2], d[2], tsurf[1], tair[1], wind[1], WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
+        z0[2], d[2], tsurf[2], tair[1], wind[1], WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
         1.0f-3, 1.0f-2, 0.1f0, 9.901f-5, 1.0f0, 1.0f5
     ) rtol = 1.0e-6
     @test !(ra[1] ≈ ra[2])  # the test is meaningful: the two formulas differ here

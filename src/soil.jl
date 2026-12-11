@@ -491,11 +491,17 @@ function estimate_soil_layer_temperature!(model)
     return nothing
 end
 
-"""Set the soil temperature and thermal conductivity of the cells to the weighted sums of their tiles."""
+"""
+Set the surface temperature, ground heat flux, soil temperature and thermal conductivity of the
+cells to the weighted sums of their tiles.
+"""
 function aggregate_soil_heat!(model)
     soil = model.soil_variables
+    surface = model.surface_energy_variables
     kernel! = tile_sum_kernel!(get_backend(soil.temperature))
     for (cell_values, tile_values) in (
+            surface.surface_temperature => surface.tile_surface_temperature,
+            surface.ground_heat_flux => surface.tile_ground_heat_flux,
             soil.temperature => soil.tile_temperature,
             soil.thermal_conductivity => soil.tile_thermal_conductivity,
         )

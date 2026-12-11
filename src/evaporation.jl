@@ -515,7 +515,7 @@ function update_water_canopy_storage!(model::Model)
 end
 
 @kernel inbounds = true function total_evapotranspiration_kernel!(
-        total_evapotranspiration, snow_sublimation,
+        total_evapotranspiration,
         @Const(soil_evaporation), @Const(canopy_evaporation), @Const(transpiration),
         @Const(sublimation), @Const(canopy_sublimation), @Const(vegetation_fraction), @Const(canopy_coverage), @Const(AreaFract),
         @Const(cell_tiles), @Const(band)
@@ -534,13 +534,12 @@ end
         # Snow sublimation on the ground and on the branches
         acc_sub += (sublimation[t] + canopy_sublimation[t]) * vegetation_fraction[t] * AreaFract[band[t]]
     end
-    snow_sublimation[i] = acc_sub
     total_evapotranspiration[i] = acc + acc_sub
 end
 
 # Eq. (23): Total evapotranspiration
 function update_total_evapotranspiration!(model)
-    (; total_evapotranspiration, snow_sublimation) = model.surface_energy_variables
+    (; total_evapotranspiration) = model.surface_energy_variables
     (; transpiration, canopy_evaporation, canopy_sublimation) = model.canopy_variables
     soil_evaporation = model.soil_variables.evaporation
     (; sublimation) = model.snow_variables
@@ -548,7 +547,7 @@ function update_total_evapotranspiration!(model)
     (; snow_band_area_fraction) = model.grid_parameters
 
     total_evapotranspiration_kernel!(get_backend(total_evapotranspiration))(
-        total_evapotranspiration, snow_sublimation,
+        total_evapotranspiration,
         soil_evaporation, canopy_evaporation, transpiration,
         sublimation, canopy_sublimation, vegetation_fraction, canopy_coverage, snow_band_area_fraction,
         model.tiles.cell_tiles, model.tiles.band;

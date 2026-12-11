@@ -27,7 +27,7 @@ end
         @Const(ssub_in),                    # Per-tile sublimation of the snowpack
         @Const(band_precip), @Const(band_tair), # Per-band precipitation and air temperature
         @Const(salb_in), @Const(sts_in),    # Per-tile snow inputs
-        @Const(tsurf_in),                   # Per-cell surface temperature
+        @Const(tsurf_in),                   # Per-tile surface temperature
         @Const(coverage), @Const(cv), @Const(AreaFract), # Weights
         @Const(cell_tiles), @Const(band),   # Tile layout
         threshold, fill_val,                # Scalars
@@ -36,9 +36,7 @@ end
     nz(x) = ifelse(isnan(x), 0.0f0, x)
 
     # Sums needed by the selected outputs, directly or via another output
-    want_swe = want(swe_out) | want(salb_out) | want(sts_out) | want(tsurf_out)  # SWE gives the snow mask
-    want_sc = want(sc_out) | want(tsurf_out)
-    want_sts = want(sts_out) | want(tsurf_out)
+    want_swe = want(swe_out) | want(salb_out) | want(sts_out)  # SWE gives the snow mask
 
     # 1. Initialize Accumulators
     acc_pe = 0.0f0
@@ -58,6 +56,7 @@ end
     acc_salb = 0.0f0  # weighted by the snow-covered tile weight only
     acc_sts = 0.0f0
     snow_w = 0.0f0    # sum of the snow-covered tile weights
+    acc_tsurf = 0.0f0
 
     total_w = 0.0f0
 
@@ -86,12 +85,17 @@ end
             w_snow = ifelse(swe > 0.0f0, w_total, 0.0f0)
             snow_w += w_snow
             acc_salb = add_weighted(acc_salb, salb_out, salb_in, t, w_snow)
-            acc_sts = add_weighted(acc_sts, want_sts, sts_in, t, w_snow)
+            acc_sts = add_weighted(acc_sts, sts_out, sts_in, t, w_snow)
         end
-        acc_sc = add_weighted(acc_sc, want_sc, sc_in, t, w_total)
+        acc_sc = add_weighted(acc_sc, sc_out, sc_in, t, w_total)
         acc_sm = add_weighted(acc_sm, sm_out, sm_in, t, w_total)
         acc_sd = add_weighted(acc_sd, sd_out, sd_in, t, w_total)
         acc_ssub = add_weighted(acc_ssub, ssub_out, ssub_in, t, w_total)
+        if want(tsurf_out)
+            # Snow surface temperature on the snow-covered share of the tile, ground surface temperature on the rest (the albedo result is not used)
+            _, tsurf = snow_blend(0.0f0, tsurf_in[t], sc_in, salb_in, sts_in, t)
+            acc_tsurf += w_total * tsurf
+        end
 
         # Snowfall: the snow part of the band's precipitation, before the canopy catches any
         if want(sf_out)
@@ -127,19 +131,7 @@ end
     snow_surf_temp = ifelse(present, acc_sts / snow_w, NaN32)
     maybe_store!(salb_out, i, snow_albedo)
     maybe_store!(sts_out, i, snow_surf_temp)
-
-    # -----------------------------------------------------------------------
-    # Blend tsurf with snow surface temperature (matches VIC's OUT_SURF_TEMP)
-    # VIC: energy.Tsurf = snow.surf_temp when snow is present → the reported
-    # surface temperature is cold (near 0°C) over snow, not the bare-soil temp.
-    # Our tsurf is solved from the vegetation/soil energy balance; it stays
-    # warm even when the cell is snow-covered. We correct this by blending:
-    #   tsurf_out = snow_cov * snow_surf_temp + (1 - snow_cov) * bare_tsurf. TODO: is this reasonable?
-    # -----------------------------------------------------------------------
-    tsurf = tsurf_in[i]
-    snow_cov_safe = ifelse(present, coverage_masked, 0.0f0)
-    snow_t_safe = ifelse(present, snow_surf_temp, tsurf)
-    maybe_store!(tsurf_out, i, snow_cov_safe * snow_t_safe + (1.0f0 - snow_cov_safe) * tsurf)
+    maybe_store!(tsurf_out, i, ifelse(active, acc_tsurf / total_w, fill_val))
 end
 
 """
@@ -210,7 +202,7 @@ Compute the grid cell averages in `model.output_buffers` that are allocated (sel
 output or BMI).
 """
 function process_daily_outputs!(model)
-    (; surface_temperature, potential_evaporation, net_radiation) = model.surface_energy_variables
+    (; surface_temperature, tile_surface_temperature, potential_evaporation, net_radiation) = model.surface_energy_variables
     (; transpiration, canopy_evaporation, water_storage, snow_storage, canopy_sublimation) = model.canopy_variables
     (; snow_band_area_fraction) = model.grid_parameters
 
@@ -241,7 +233,7 @@ function process_daily_outputs!(model)
             snow_water_equivalent, snow_coverage, melt, depth,
             sublimation, band_precipitation, band_air_temperature,
             snow_albedo, snow_surface_temperature,
-            surface_temperature,
+            tile_surface_temperature,
             canopy_coverage, vegetation_fraction, snow_band_area_fraction,
             model.tiles.cell_tiles, model.tiles.band,
             fillvalue_threshold, NaN32;

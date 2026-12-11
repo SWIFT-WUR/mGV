@@ -215,7 +215,7 @@ branches differs in two ways:
 @kernel inbounds = true function canopy_snow_kernel!(
         snow_storage, water_storage, throughfall, canopy_sublimation,
         @Const(maximum_water_storage), @Const(canopy_coverage), @Const(radiation_attenuation),
-        @Const(aerodynamic_resistance), @Const(snow_surface_temperature), @Const(surface_temperature),
+        @Const(aerodynamic_resistance), @Const(snow_surface_temperature), @Const(tile_surface_temperature),
         @Const(tair_band), @Const(swdown), @Const(lwdown), @Const(psurf), @Const(vp),
         @Const(cell), @Const(band)
     )
@@ -235,7 +235,7 @@ branches differs in two ways:
         shortwave = swdown[i] * caught_share
         # Longwave from the sky and from below: the snowpack or, without one, the ground
         has_snowpack = !isnan(snow_surface_temperature[t])
-        temperature_below = ifelse(has_snowpack, snow_surface_temperature[t], surface_temperature[i])
+        temperature_below = ifelse(has_snowpack, snow_surface_temperature[t], tile_surface_temperature[t])
         longwave = lwdown[i] + EMISSIVITY * SIGMA * (temperature_below + T_FREEZE)^4
 
         # Solve one side of the canopy: half the radiation and twice the resistance.
@@ -703,7 +703,7 @@ function update_snow!(model)
     (; snow_band_area_fraction, annual_precipitation, latitude) = model.grid_parameters
     (; vegetation_fraction, canopy_coverage, radiation_attenuation) = model.vegetation_parameters
     (; snow_storage, water_storage, canopy_sublimation, maximum_water_storage) = model.canopy_variables
-    (; aerodynamic_resistance) = model.surface_energy_variables
+    (; aerodynamic_resistance, tile_surface_temperature) = model.surface_energy_variables
 
     doy = Int32(dayofyear(model.clock.time))
 
@@ -712,7 +712,7 @@ function update_snow!(model)
         snow_storage, water_storage, throughfall, canopy_sublimation,
         maximum_water_storage, canopy_coverage, radiation_attenuation,
         aerodynamic_resistance,
-        surface_temperature, model.surface_energy_variables.surface_temperature,  # of the snowpack, of the ground
+        surface_temperature, tile_surface_temperature,  # of the snowpack, of the ground
         band_air_temperature, shortwave_down, longwave_down, surface_pressure, vapor_pressure,
         tiles.cell, tiles.band;
         ndrange = size(snow_storage)
