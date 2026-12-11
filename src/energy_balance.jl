@@ -250,14 +250,14 @@ end
 
     for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
         ra = aerodynamic_resistance[t]
-        if veg[t] < nveg
+        if veg[t] < nveg && lai[t] > 0.0f0
             # Vegetation: canopy resistance without water stress (rmin / LAI)
             resistance_ratio = (
                 (minimum_resistance[t] / max(lai[t], EPS)) +
                     architectural_resistance[t]
             ) / ra
         else
-            # Bare soil (last vegetation class): no canopy resistance
+            # Bare soil (last vegetation class) and leafless vegetation: no canopy resistance
             resistance_ratio = architectural_resistance[t] / ra
         end
 

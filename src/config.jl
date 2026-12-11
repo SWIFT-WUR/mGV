@@ -6,6 +6,7 @@ using Configurations
 using TOML
 
 import ..output_variables
+using ..Constants: CANOPY_CLOSURE, CANOPY_VPD_MIN_FACTOR
 
 
 @option "paths" struct InputPaths
@@ -40,6 +41,7 @@ end
     #  (static)
     root_fraction::String = "root_fract"
     vegetation_fraction::String = "Cv"
+    radiation_limit::String = "RGL"
     minimum_resistance::String = "rmin"
     architectural_resistance::String = "rarc"
     overstory::String = "overstory"
@@ -101,6 +103,13 @@ end
     external_groundwater_routing::Bool = false
 end
 
+@option "physics" struct PhysicsCfg
+    # Vapour pressure deficit at which the stomata close [Pa]
+    canopy_closure::Float32 = CANOPY_CLOSURE
+    # Smallest dry air factor: the stomata never close further [-]
+    canopy_vpd_min_factor::Float32 = CANOPY_VPD_MIN_FACTOR
+end
+
 @option "config" struct Cfg
     enable_routing::Bool = true
     lat_var::String = "lat"
@@ -113,6 +122,7 @@ end
     input::InputCfg
     output::OutputCfg
     API::APISection = APISection()
+    physics::PhysicsCfg = PhysicsCfg()
 end
 
 """
@@ -187,7 +197,55 @@ function load_config(config_file)
 
     cfg = from_dict(Cfg, cfg_dict)
     validate_output_variables(cfg)
+    validate_physics(cfg)
     return cfg
+end
+
+"""Throw an error unless the setting `name` is a finite number above zero."""
+function check_positive(name, value)
+    isfinite(value) && value > 0 || error("$name must be a finite number > 0, got $value")
+    return nothing
+end
+
+"""Throw an error unless the setting `name` is a number from `low` to `high`."""
+function check_range(name, value, low, high)
+    low <= value <= high || error("$name must be a number from $low to $high, got $value")
+    return nothing
+end
+
+# Range of `[physics].canopy_closure` [Pa] outside which a value is likely a mistake. Below
+# 1000 Pa the stomata would close in the dryness of an ordinary day; a value in kPa ends up
+# here. Above 12300 Pa, the saturation vapour pressure at 50 °C, where the temperature factor
+# stops transpiration, the air can never be dry enough to close the stomata.
+const CANOPY_CLOSURE_RANGE = (1000.0f0, 12300.0f0)
+
+# Range of `[physics].canopy_vpd_min_factor` [-] outside which a value is likely a mistake.
+# Measured stomatal conductance falls to about a third at a vapour pressure deficit of 3 kPa
+# (Oren et al., 1999), common in dry regions, so a higher floor would block that stress; 0.3
+# is a rounded bound, not a value taken from the literature.
+const CANOPY_VPD_MIN_FACTOR_RANGE = (0.0f0, 0.3f0)
+
+"""
+Check the physical settings before the run starts: throw an error for values the model
+cannot use, and warn about values that are valid but likely a mistake.
+"""
+function validate_physics(cfg::Cfg)
+    check_positive("fillvalue_threshold", cfg.fillvalue_threshold)
+
+    (; canopy_closure, canopy_vpd_min_factor) = cfg.physics
+    check_positive("[physics].canopy_closure", canopy_closure)
+    low, high = CANOPY_CLOSURE_RANGE
+    low <= canopy_closure <= high || @warn "[physics].canopy_closure = $canopy_closure Pa is " *
+        "outside the usual range $low to $high Pa; check that it is in Pa"
+
+    # The dry air factor lies between 0 (stomata fully closed; the canopy resistance is then
+    # capped at CANOPY_RSMAX) and 1 (fully open): below 0 the resistance would turn negative,
+    # above 1 dry air would open the stomata further
+    check_range("[physics].canopy_vpd_min_factor", canopy_vpd_min_factor, 0, 1)
+    low, high = CANOPY_VPD_MIN_FACTOR_RANGE
+    low <= canopy_vpd_min_factor <= high || @warn "[physics].canopy_vpd_min_factor = " *
+        "$canopy_vpd_min_factor is outside the usual range $low to $high"
+    return nothing
 end
 
 """
