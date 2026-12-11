@@ -1,4 +1,4 @@
-using .Constants: T_FREEZE, PA_PER_KPA, P_STD, C_P_AIR, DAY_SEC, SOIL_ARCHITECTURAL_RESISTANCE
+using .Constants: T_FREEZE, PA_PER_KPA, C_P_AIR, DAY_SEC, SOIL_ARCHITECTURAL_RESISTANCE
 
 @kernel inbounds = true function band_forcings_kernel!(
         band_air_temperature, band_precipitation,
@@ -340,7 +340,6 @@ end
         air_temperature,
         surface_pressure,
         vapor_pressure,
-        elevation,
         net_radiation,
         aerodynamic_resistance,
         architectural_resistance,
@@ -356,7 +355,6 @@ end
     i = @index(Global, Linear)
 
     # Local coefficients
-    G_COEFF = 1628.6f0
     AIR_C = 0.003486f0
     EPS = 1.0f-6
 
@@ -364,10 +362,7 @@ end
     tair = air_temperature[i]
     slope = calculate_svp_slope(tair)
     latent_heat = calculate_latent_heat(tair)
-    scale_height = calculate_scale_height(tair, elevation[i])
-    gamma = G_COEFF * (
-        P_STD * exp(-elevation[i] / scale_height)
-    ) / latent_heat
+    gamma = calculate_gamma(surface_pressure[i], latent_heat)
     vpd = calculate_vpd(tair, vapor_pressure[i])
     air_dens_term = (
         (AIR_C * surface_pressure[i] * PA_PER_KPA) /
@@ -407,14 +402,12 @@ end
 
 function calculate_potential_evaporation!(
         potential_evaporation,
-        grid_parameters::GridParameters,
         forcing_variables::ForcingVariables,
         surface_energy_variables::SurfaceEnergyVariables,
         vegetation_parameters::VegetationParameters,
         tiles::Tiles;
         for_soil::Bool = false
     )
-    (; elevation) = grid_parameters
     (; architectural_resistance, minimum_resistance, lai, canopy_coverage, radiation_attenuation) = vegetation_parameters
     (; net_radiation, aerodynamic_resistance, ground_aerodynamic_resistance) = surface_energy_variables
     (; air_temperature, surface_pressure, vapor_pressure) = forcing_variables
@@ -424,7 +417,6 @@ function calculate_potential_evaporation!(
         air_temperature,
         surface_pressure,
         vapor_pressure,
-        elevation,
         net_radiation,
         for_soil ? ground_aerodynamic_resistance : aerodynamic_resistance,
         architectural_resistance,
@@ -461,7 +453,6 @@ function update_energy_balance!(model::Model)
 
     calculate_potential_evaporation!(
         model.surface_energy_variables.potential_evaporation,
-        model.grid_parameters,
         model.forcing_variables,
         model.surface_energy_variables,
         model.vegetation_parameters,
@@ -479,7 +470,6 @@ function update_energy_balance!(model::Model)
 
     calculate_potential_evaporation!(
         model.surface_energy_variables.soil_potential_evaporation,
-        model.grid_parameters,
         model.forcing_variables,
         model.surface_energy_variables,
         model.vegetation_parameters,

@@ -6,17 +6,14 @@ Share of the tile's vegetation buried under snow: the snow cover for low vegetat
 
 function canopy_evap_physics(
         ws, max_ws, pot_evap, ra, rarc,
-        prec, lai, tair, elev, rmin
+        prec, lai, tair, surface_pressure, rmin
     )
 
     # --- 1. Physics Calculations ---
     # Using your existing project functions
     slope = calculate_svp_slope(tair)
     latent_heat = calculate_latent_heat(tair)
-
-    scale_height = calculate_scale_height(tair, elev)
-    surface_pressure = 101325.0f0 * exp(-elev / scale_height)
-    gamma_val = 1628.6f0 * surface_pressure / latent_heat
+    gamma_val = calculate_gamma(surface_pressure, latent_heat)
 
     # --- 2. Resistances ---
     rc = rmin / max(lai, 1.0f-6)
@@ -90,7 +87,7 @@ end
         architectural_resistance,
         precipitation,
         air_temperature,
-        elevation,
+        surface_pressure,
         minimum_resistance,
         overstory,
         snow_coverage,
@@ -115,7 +112,7 @@ end
         precipitation[i],
         lai_t,
         air_temperature[i],
-        elevation[i],
+        surface_pressure[i],
         minimum_resistance[t]
     )
     # Leaves buried under snow do not evaporate (as VIC); overstory leaves still do
@@ -125,8 +122,7 @@ end
 end
 
 function update_canopy_evaporation!(model::Model)
-    (; air_temperature, precipitation) = model.forcing_variables
-    (; elevation) = model.grid_parameters
+    (; air_temperature, precipitation, surface_pressure) = model.forcing_variables
     (; potential_evaporation, aerodynamic_resistance) = model.surface_energy_variables
     (; canopy_evaporation, wet_fraction, water_storage, maximum_water_storage) = model.canopy_variables
     (; lai, canopy_coverage, minimum_resistance, architectural_resistance, overstory) = model.vegetation_parameters
@@ -147,7 +143,7 @@ function update_canopy_evaporation!(model::Model)
         architectural_resistance,
         precipitation,
         air_temperature,
-        elevation,
+        surface_pressure,
         minimum_resistance,
         overstory,
         snow_coverage,
@@ -201,7 +197,7 @@ end
         canopy_coverage,
         albedo,
         shortwave_gpu,  # per cell: incoming shortwave radiation [W/m²]
-        elevation,      # per cell [m]
+        surface_pressure,  # per cell: air pressure at the surface [kPa]
         canopy_closure,  # vapour pressure deficit at which the stomata close [Pa]
         canopy_vpd_min_factor,  # smallest dry air factor [-]
         tair_gpu,    # per cell: air temperature [°C] (for Tfactor)
@@ -222,7 +218,6 @@ end
         EPS = 1.0f-9
         ZERO = 0.0f0
         ONE = 1.0f0
-        (; G_COEFF, P_STD) = Constants
 
         # --- 1. SOIL STRESS (g1, g2) ---
         # Load Layer 1
@@ -276,9 +271,7 @@ end
         rmin = minimum_resistance[t]
         ra = aerodynamic_resistance[t]
         slope = calculate_svp_slope(tair_c_v)
-        elev = elevation[i]
-        gamma = G_COEFF * P_STD * exp(-elev / calculate_scale_height(tair_c_v, elev)) /
-            calculate_latent_heat(tair_c_v)
+        gamma = calculate_gamma(surface_pressure[i], calculate_latent_heat(tair_c_v))
         # Penman-Monteith denominator: d0 + d1 * rc for canopy resistance rc
         d0 = slope + gamma * (ONE + architectural_resistance[t] / ra)
         d1 = gamma / ra
@@ -368,12 +361,11 @@ end
 
 function update_transpiration!(model)
 
-    (; air_temperature, vapor_pressure, shortwave_down) = model.forcing_variables
+    (; air_temperature, vapor_pressure, shortwave_down, surface_pressure) = model.forcing_variables
     (; potential_evaporation, aerodynamic_resistance) = model.surface_energy_variables
     (;
         lai, canopy_coverage, albedo, minimum_resistance, architectural_resistance, radiation_limit,
     ) = model.vegetation_parameters
-    (; elevation) = model.grid_parameters
     (; canopy_closure, canopy_vpd_min_factor) = model.config.physics
     (;
         water_storage, maximum_water_storage, transpiration,
@@ -409,7 +401,7 @@ function update_transpiration!(model)
         canopy_coverage,
         albedo,
         shortwave_down,
-        elevation,
+        surface_pressure,
         canopy_closure,
         canopy_vpd_min_factor,
         air_temperature,

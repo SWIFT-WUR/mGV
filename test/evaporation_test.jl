@@ -201,7 +201,6 @@ function tile_potential_evaporation(;
         [20.0f0],   # air temperature [°C]
         [95.0f0],   # surface pressure [kPa]
         [1.2f0],    # vapour pressure [kPa], below saturation at 20 °C
-        [500.0f0],  # elevation [m]
         [radiation], [ra], [rarc], [rmin], [lai], [coverage], [rad_atten],
         for_soil,
         Int32[1, 2],  # cell 1 has tile 1
@@ -223,7 +222,7 @@ end
     # Full leaves and plenty of rain: the leaves evaporate the whole step at the wet rate.
     # Counting rarc a second time, as ra / (ra + rarc), would give 0.55 of it.
     evap, wet_fraction = mGV.canopy_evap_physics(
-        1.0f0, 1.0f0, pe_rc, ra, rarc, 1000.0f0, lai, 20.0f0, 500.0f0, rmin
+        1.0f0, 1.0f0, pe_rc, ra, rarc, 1000.0f0, lai, 20.0f0, 95.0f0, rmin
     )
     @test wet_fraction == 1
     @test evap ≈ pe_wet rtol = 1.0e-6
