@@ -285,14 +285,15 @@ function update_soil!(model)
 end
 
 @kernel inbounds = true function soil_conductivity_kernel!(
-        moist, ice_frac, soil_dens_min, bulk_dens_min, quartz, ORGANIC_FRAC, porosity, kappa
+        moist, ice_frac, depth, soil_dens_min, bulk_dens_min, quartz, ORGANIC_FRAC, porosity, kappa
     )
-    (; KW, KI, KS_ORG, KDRY_ORG) = Constants
+    (; KW, KI, KS_ORG, KDRY_ORG, MM_IN_M) = Constants
 
     I = @index(Global)
 
-    # 1. Unfrozen water content
-    Wu = moist[I] - ice_frac[I]
+    # 1. Total and unfrozen water as volume fractions (moisture is in mm, liquid plus ice)
+    water_fraction = moist[I] / (depth[I] * MM_IN_M)
+    Wu = water_fraction - ice_frac[I]
 
     # 2. Dry conductivity (Kdry)
     # Formula: (0.135*bulk + 64.7) / (soil_dens - 0.947*bulk)
@@ -300,7 +301,7 @@ end
     Kdry = (1.0f0 - ORGANIC_FRAC) * Kdry_min + ORGANIC_FRAC * KDRY_ORG
 
     # 3. Fractional degree of saturation (Sr)
-    Sr = ifelse(porosity[I] > 0.0f0, moist[I] / porosity[I], 0.0f0)
+    Sr = ifelse(porosity[I] > 0.0f0, water_fraction / porosity[I], 0.0f0)
 
     # 4. Mineral soil conductivity (Ks_min)
     Ks_min = ifelse(
@@ -317,14 +318,14 @@ end
 
     # 5. Saturated conductivity (Ksat)
     Ksat = ifelse(
-        Wu == moist[I],
+        Wu == water_fraction,
         fastpow(Ks, 1.0f0 - porosity[I]) * fastpow(KW, porosity[I]),
         fastpow(Ks, 1.0f0 - porosity[I]) * fastpow(KI, porosity[I] - Wu) * fastpow(KW, Wu)
     )
 
     # 6. Effective saturation parameter (Ke)
     Ke = ifelse(
-        Wu == moist[I],
+        Wu == water_fraction,
         0.7f0 * fastlog10(max(Sr, 1.0f-10)) + 1.0f0,
         Sr
     )
@@ -341,7 +342,7 @@ end
 
 function update_soil_conductivity!(model)
     (; ORGANIC_FRAC) = Constants
-    (; minimum_particle_density, minimum_bulk_density, quartz_content, porosity) = model.soil_parameters
+    (; minimum_particle_density, minimum_bulk_density, quartz_content, porosity, depth) = model.soil_parameters
     (; thermal_conductivity, moisture, ice_fraction) = model.soil_variables
 
     kernel = soil_conductivity_kernel!(get_backend(moisture))
@@ -349,6 +350,7 @@ function update_soil_conductivity!(model)
     kernel(
         moisture,
         ice_fraction,
+        depth,
         minimum_particle_density,
         minimum_bulk_density,
         quartz_content,
@@ -367,21 +369,22 @@ end
 Update the soil's volumetric heat capacity based on new soil moisture and ice fraction values.
 """
 function update_soil_volumetric_heat_capacity!(model)
-    (; bulk_density, particle_density) = model.soil_parameters
+    (; bulk_density, particle_density, depth) = model.soil_parameters
     (; heat_capacity, moisture, ice_fraction) = model.soil_variables
-    (; RHO_W, ORGANIC_FRAC) = Constants
+    (; MM_IN_M, ORGANIC_FRAC) = Constants
 
     @. begin
         # Calculate Cs
         # (1.0 - ORGANIC_FRAC) splits the soil_fract into mineral/organic components
         # Constant values are volumetric heat capacities in J/m^3/K
+        # moisture (mm) is liquid water plus ice, ice_fraction is a volume fraction
 
         heat_capacity = (
             2.0f6 * (bulk_density / particle_density) * (1.0f0 - ORGANIC_FRAC) +
                 2.7f6 * (bulk_density / particle_density) * ORGANIC_FRAC +
-                4.2f6 * (moisture / RHO_W) +
+                4.2f6 * (moisture / (depth * MM_IN_M) - ice_fraction) +
                 1.9f6 * ice_fraction +
-                1.3f3 * (1.0f0 - ((bulk_density / particle_density) + (moisture / RHO_W) + ice_fraction))
+                1.3f3 * (1.0f0 - ((bulk_density / particle_density) + moisture / (depth * MM_IN_M)))
         )
     end
 
@@ -389,34 +392,29 @@ function update_soil_volumetric_heat_capacity!(model)
 end
 
 
+"""
+Soil layer temperatures from the two soil temperatures (ground surface and bottom of layer 1). Layer 1
+gets their mean. Below it the temperature decays to the deep temperature (`average_temperature`) over
+the damping depth (`column_depth`); layers 2 and 3 get the mean of that curve over their depth.
+"""
 function estimate_soil_layer_temperature!(model)
-    (; temperature) = model.soil_variables
+    (; temperature, node_temperature) = model.soil_variables
     (; depth, column_depth) = model.soil_parameters
     (; average_temperature) = model.grid_parameters
-    (; surface_temperature) = model.surface_energy_variables
 
-    # Define views for clarity
     T_L1 = @view temperature[:, 1]
     T_L2 = @view temperature[:, 2]
     T_L3 = @view temperature[:, 3]
 
+    T_ground = @view node_temperature[:, 1]
+    T_lower = @view node_temperature[:, 2]
+
     D_L2 = @view depth[:, 2]
     D_L3 = @view depth[:, 3]
 
-    # --- 1. Update Layer 3 ---
-    # Must be done FIRST because it depends on the OLD values of L1 and L2
-    # We inline the calculation of top_avg = (L1 + L2) * 0.5
-    # Layer 3 relaxes toward the annual-mean/deep soil temperature (average_temperature),
-    # not today's air temperature -- the deep soil boundary condition is ~constant.
-    @. T_L3 = average_temperature - (column_depth / D_L3) * (((T_L1 + T_L2) * 0.5f0) - average_temperature) * (exp(-(D_L2 + D_L3) / column_depth) - exp(-D_L2 / column_depth))
-
-    # --- 2. Update Layer 1 ---
-    # We inline top_avg again
-    @. T_L1 = 0.5f0 * (surface_temperature + ((T_L1 + T_L2) * 0.5f0))
-
-    # --- 3. Update Layer 2 ---
-    # L2 is modeled identically to L1, so we just copy the new L1 values
-    @. T_L2 = T_L1
+    @. T_L1 = 0.5f0 * (T_ground + T_lower)
+    @. T_L2 = average_temperature - (column_depth / D_L2) * (T_lower - average_temperature) * (exp(-D_L2 / column_depth) - 1.0f0)
+    @. T_L3 = average_temperature - (column_depth / D_L3) * (T_lower - average_temperature) * (exp(-(D_L2 + D_L3) / column_depth) - exp(-D_L2 / column_depth))
 
     return nothing
 end

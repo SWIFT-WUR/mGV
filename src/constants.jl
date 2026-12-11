@@ -105,6 +105,7 @@ SimConsts = (;
     # Thermodynamic properties
     VCPICE_WQ::Float32 = 2117.27  # Specific heat capacity of ice per water-equiv [J/(kg·K)]
     LATICE::Float32 = 334000.0 # Latent heat of fusion for water [J/kg]
+    SNOW_CONDUCTIVITY_COEFF::Float32 = 2.9302e-6  # Snow thermal conductivity = coefficient * density² [W m⁵/(K kg²)]
     DENSITY::Float32 = 250.0    # Typical density of the snowpack [kg/m³]
 
     # Snow compaction (Bras, 1990; settling from SNTHRM89)
@@ -124,7 +125,7 @@ SnowConsts = (;
     NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B,
     TRACESNOW_MM, NEW_SNOW_THRESH_MM, LIQUID_WATER_CAP, MAX_SURFACE_SWE_MM, MIN_SNOW_ENERGY_BALANCE_MM,
     MIN_RAIN_TEMP, MAX_SNOW_TEMP,
-    VCPICE_WQ, LATICE, DENSITY,
+    VCPICE_WQ, LATICE, SNOW_CONDUCTIVITY_COEFF, DENSITY,
     NEW_SNOW_DENSITY, MAX_NEW_SNOW_DENSITY, MM_PER_INCH, IN_PER_M, COMPACTION_DEPTH, COMPACTION_EXP,
     MAX_DAILY_COMPACTION, SNOW_VISCOSITY, SNOW_VISCOSITY_TEMP, SNOW_VISCOSITY_DENSITY,
 )
