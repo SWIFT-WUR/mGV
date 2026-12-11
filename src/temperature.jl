@@ -154,7 +154,7 @@ end
 """Compute the surface temperature, the ground heat flux and the soil temperatures of every tile."""
 function update_surface_temperature!(model)
 
-    (; tile_surface_temperature, tile_ground_heat_flux, aerodynamic_resistance) = model.surface_energy_variables
+    (; tile_surface_temperature, tile_ground_heat_flux, ground_aerodynamic_resistance) = model.surface_energy_variables
     (; air_temperature, surface_pressure, shortwave_down, longwave_down) = model.forcing_variables
     (;
         tile_thermal_conductivity, tile_heat_capacity, tile_node_temperature, tile_evaporation,
@@ -173,7 +173,7 @@ function update_surface_temperature!(model)
         albedo,
         shortwave_down,
         longwave_down,
-        aerodynamic_resistance,
+        ground_aerodynamic_resistance,
         tile_thermal_conductivity,
         tile_heat_capacity,
         depth,

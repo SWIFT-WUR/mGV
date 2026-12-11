@@ -99,10 +99,92 @@ function overstory_resistance(roughness, displacement, wind_attenuation, wind)
     return ra / wind
 end
 
+"""
+How much faster the air carries heat than in neutral air: above 1 over a warm surface, where the air rises
+and mixes, and below 1 over a cold one. It depends on the Richardson number, from the temperature difference
+over `height` (m above the displacement height) and the wind near the ground `wind` (m/s).
+"""
+function stability_correction(height, roughness, tsurf, tair, wind)
+    (; G, T_FREEZE, RI_CR, MIN_RICHARDSON, INSTABILITY_COEFF) = Constants
+    mean_temperature = 0.5f0 * (tair + tsurf) + T_FREEZE  # K
+    richardson = G * (tair - tsurf) * height / (mean_temperature * wind^2)
+
+    # In very stable air the mixing stays just above zero (1 / RI_CR = 5, the slope of the stable wind profile)
+    wind_log = log(height / roughness)
+    max_richardson = (tair + T_FREEZE) / (mean_temperature * (wind_log + 1.0f0 / RI_CR))
+    richardson = clamp(richardson, MIN_RICHARDSON, max_richardson)
+
+    if richardson > 0.0f0
+        return (1.0f0 - richardson / RI_CR)^2  # stable: the air is warmer than the surface
+    else
+        return sqrt(1.0f0 - INSTABILITY_COEFF * richardson)  # unstable: the surface is warmer, the air rises
+    end
+end
+
+"""
+Aerodynamic resistance (s/m) in neutral air between a surface and `NEAR_GROUND_HEIGHT` above its vegetation,
+and the wind (m/s) at `NEAR_GROUND_HEIGHT` + `roughness` above the displacement height. `wind` is the wind at
+`wind_height` (m above the displacement height).
+"""
+function near_ground_resistance(roughness, displacement, wind_height, wind)
+    (; VON_KARMAN, NEAR_GROUND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO, HEAT_ROUGHNESS_RATIO) = Constants
+    canopy_height = displacement / DISPLACEMENT_HEIGHT_RATIO
+    height = NEAR_GROUND_HEIGHT + canopy_height - displacement  # above the displacement height
+
+    wind_log = log(height / roughness)
+    heat_log = log(height / (HEAT_ROUGHNESS_RATIO * roughness))
+    resistance = wind_log * heat_log / (VON_KARMAN^2 * wind)
+
+    # Wind near the ground, from the wind at wind_height along the log wind profile
+    near_ground_log = log((NEAR_GROUND_HEIGHT + roughness) / roughness)
+    forcing_log = log(wind_height / roughness)
+    wind_2m = wind * near_ground_log / forcing_log
+
+    return resistance, wind_2m
+end
+
+"""
+Aerodynamic resistance (s/m) between the ground of a tile and the air. The share `coverage` of the ground is
+under the vegetation, the rest is bare soil in the gaps of the canopy, with the wind that the vegetation
+already slowed down. The two are averaged as conductances (1 / resistance).
+"""
+function ground_resistance(roughness, displacement, is_tall, soil_roughness, coverage, tsurf, tair, wind)
+    (; WIND_HEIGHT, NEAR_GROUND_HEIGHT) = Constants
+    # --- Under the vegetation: resistance [s/m] ---
+    # Height of the wind forcing above the displacement height; over trees it is above the canopy, as in `overstory_resistance`
+    # Under trees the stability is that of the air near the ground
+    if is_tall
+        wind_height = WIND_HEIGHT + roughness
+        stability_height = NEAR_GROUND_HEIGHT
+        stability_roughness = soil_roughness
+    else
+        wind_height = WIND_HEIGHT - displacement
+        stability_height = wind_height
+        stability_roughness = roughness
+    end
+
+    neutral_resistance, wind_2m = near_ground_resistance(roughness, displacement, wind_height, wind)
+    stability = stability_correction(stability_height, stability_roughness, tsurf, tair, wind_2m)
+    vegetation_resistance = neutral_resistance / stability
+
+    # --- Bare soil in the gaps: resistance [s/m] ---
+    # Open soil without displacement height. The wind that the vegetation slowed down is used as if it were
+    # the wind at WIND_HEIGHT; the stability of the air is taken over WIND_HEIGHT, with the near-ground wind of the gaps
+    soil_neutral_resistance, soil_wind_2m = near_ground_resistance(soil_roughness, 0.0f0, WIND_HEIGHT, wind_2m)
+    soil_stability = stability_correction(WIND_HEIGHT, soil_roughness, tsurf, tair, soil_wind_2m)
+    soil_resistance = soil_neutral_resistance / soil_stability
+
+    # --- Both together: conductances [m/s] weighted by area ---
+    vegetation_conductance = coverage / vegetation_resistance
+    soil_conductance = (1.0f0 - coverage) / soil_resistance
+
+    return 1.0f0 / (vegetation_conductance + soil_conductance)
+end
+
 @kernel inbounds = true function aerodynamic_resistance_kernel!(
-        aerodynamic_resistance,
+        aerodynamic_resistance, ground_aerodynamic_resistance,
         @Const(roughness_length), @Const(displacement_height), @Const(bare_roughness),
-        @Const(overstory), @Const(wind_attenuation),
+        @Const(overstory), @Const(wind_attenuation), @Const(canopy_coverage),
         @Const(tile_surface_temperature), @Const(air_temperature), @Const(wind_speed),
         @Const(cell), @Const(veg), nveg
     )
@@ -139,18 +221,30 @@ end
             z_floor, d_floor, w_floor, L2_min, ra_min, ra_max
         )
     end
+
+    # Between the ground and the air, for its sensible heat and the soil evaporation
+    ground_aerodynamic_resistance[t] = ground_resistance(
+        max(z0, z_floor),
+        displacement_height[t],
+        overstory[t] > 0.5f0,
+        Float32(bare_roughness[i]),
+        canopy_coverage[t],
+        tile_surface_temperature[t],
+        air_temperature[i],
+        max(wind_speed[i], w_floor)
+    )
 end
 
 function update_aerodynamic_resistance!(model)
-    (; displacement_height, roughness_length, overstory, wind_attenuation) = model.vegetation_parameters
-    (; tile_surface_temperature, aerodynamic_resistance) = model.surface_energy_variables
+    (; displacement_height, roughness_length, overstory, wind_attenuation, canopy_coverage) = model.vegetation_parameters
+    (; tile_surface_temperature, aerodynamic_resistance, ground_aerodynamic_resistance) = model.surface_energy_variables
     (; air_temperature, wind_speed) = model.forcing_variables
     (; bare_roughness) = model.soil_parameters
     (; tiles) = model
 
     aerodynamic_resistance_kernel!(get_backend(aerodynamic_resistance))(
-        aerodynamic_resistance,
-        roughness_length, displacement_height, bare_roughness, overstory, wind_attenuation,
+        aerodynamic_resistance, ground_aerodynamic_resistance,
+        roughness_length, displacement_height, bare_roughness, overstory, wind_attenuation, canopy_coverage,
         tile_surface_temperature, air_temperature, wind_speed,
         tiles.cell, tiles.veg, tiles.nveg;
         ndrange = size(aerodynamic_resistance)
@@ -321,7 +415,7 @@ function calculate_potential_evaporation!(
     )
     (; elevation) = grid_parameters
     (; architectural_resistance, minimum_resistance, lai, canopy_coverage, radiation_attenuation) = vegetation_parameters
-    (; net_radiation, aerodynamic_resistance) = surface_energy_variables
+    (; net_radiation, aerodynamic_resistance, ground_aerodynamic_resistance) = surface_energy_variables
     (; air_temperature, surface_pressure, vapor_pressure) = forcing_variables
 
     potential_evaporation_kernel!(get_backend(potential_evaporation))(
@@ -331,7 +425,7 @@ function calculate_potential_evaporation!(
         vapor_pressure,
         elevation,
         net_radiation,
-        aerodynamic_resistance,
+        for_soil ? ground_aerodynamic_resistance : aerodynamic_resistance,
         architectural_resistance,
         minimum_resistance,
         lai,

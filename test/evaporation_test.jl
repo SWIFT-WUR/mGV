@@ -58,9 +58,11 @@ end
     veg = Int32[1, 2]
     nveg = 3  # neither tile is bare soil
 
+    coverage = zeros(Float32, 2)  # only used by the ground resistance
     ra = zeros(Float32, 2)
+    ground_ra = zeros(Float32, 2)
     mGV.aerodynamic_resistance_kernel!(CPU())(
-        ra, z0, d, bare_roughness, overstory, n, tsurf, tair, wind, cell, veg, nveg; ndrange = 2
+        ra, ground_ra, z0, d, bare_roughness, overstory, n, coverage, tsurf, tair, wind, cell, veg, nveg; ndrange = 2
     )
 
     @test ra[1] ≈ mGV.overstory_resistance(z0[1], d[1], n[1], wind[1]) rtol = 1.0e-6

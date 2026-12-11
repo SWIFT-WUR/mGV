@@ -63,6 +63,12 @@ PhysConsts = (;
     SOIL_ARCHITECTURAL_RESISTANCE::Float32 = 100.0
     EMISSIVITY::Float32 = 0.97
 
+    # Aerodynamic resistance of the ground
+    NEAR_GROUND_HEIGHT::Float32 = 2.0          # height above the vegetation (or bare soil) of the air near the ground [m]
+    HEAT_ROUGHNESS_RATIO::Float32 = 0.1        # roughness length for heat divided by that for wind [-]
+    MIN_RICHARDSON::Float32 = -0.5             # lowest Richardson number used (most unstable air) [-]
+    INSTABILITY_COEFF::Float32 = 16.0          # how much unstable air lowers the resistance [-]
+
     # Thermal conductivity constants
     KI::Float32 = 2.2         # Thermal conductivity of ice (W/mK)
     KW::Float32 = 0.57        # Thermal conductivity of water (W/mK)

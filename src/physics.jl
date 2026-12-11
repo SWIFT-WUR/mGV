@@ -13,7 +13,8 @@ struct SurfaceEnergyVariables{M <: AbstractVector, T <: AbstractVector}
     tile_ground_heat_flux::T     # into the ground of the tile: conduction plus storage in layer 1 [W/m²]
 
     # Derived/intermediate
-    aerodynamic_resistance::T
+    aerodynamic_resistance::T         # between the vegetation (the soil on the bare tile) and the air: potential evaporation, transpiration, snow on the branches [s/m]
+    ground_aerodynamic_resistance::T  # between the ground and the air: its sensible heat and the soil evaporation [s/m]
 
     # Errors
     energy_error::M
@@ -31,6 +32,7 @@ function SurfaceEnergyVariables(grid_dims, tile_dims)
         zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
+        zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
