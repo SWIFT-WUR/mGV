@@ -18,11 +18,14 @@ end
         pe_out, nr_out, tr_out, ce_out, ws_out, # Per-cell outputs
         cs_out, csub_out,                       # Per-cell snow on the branches and its sublimation
         swe_out, sc_out, sm_out, sd_out,        # Per-cell snow outputs
+        sf_out, ssub_out,                       # Per-cell snowfall and sublimation of the snowpack
         salb_out, sts_out, tsurf_out,           # Per-cell snow-weighted outputs
         @Const(pe_in), @Const(nr_in),       # Per-tile inputs
         @Const(tr_in), @Const(ce_in), @Const(ws_in), # Per-tile inputs
         @Const(cs_in), @Const(csub_in),     # Per-tile inputs
         @Const(swe_in), @Const(sc_in), @Const(sm_in), @Const(sd_in), # Per-tile snow inputs
+        @Const(ssub_in),                    # Per-tile sublimation of the snowpack
+        @Const(band_precip), @Const(band_tair), # Per-band precipitation and air temperature
         @Const(salb_in), @Const(sts_in),    # Per-tile snow inputs
         @Const(tsurf_in),                   # Per-cell surface temperature
         @Const(coverage), @Const(cv), @Const(AreaFract), # Weights
@@ -50,6 +53,8 @@ end
     acc_sc = 0.0f0
     acc_sm = 0.0f0
     acc_sd = 0.0f0
+    acc_sf = 0.0f0
+    acc_ssub = 0.0f0
     acc_salb = 0.0f0  # weighted by the snow-covered tile weight only
     acc_sts = 0.0f0
     snow_w = 0.0f0    # sum of the snow-covered tile weights
@@ -86,6 +91,13 @@ end
         acc_sc = add_weighted(acc_sc, want_sc, sc_in, t, w_total)
         acc_sm = add_weighted(acc_sm, sm_out, sm_in, t, w_total)
         acc_sd = add_weighted(acc_sd, sd_out, sd_in, t, w_total)
+        acc_ssub = add_weighted(acc_ssub, ssub_out, ssub_in, t, w_total)
+
+        # Snowfall: the snow part of the band's precipitation, before the canopy catches any
+        if want(sf_out)
+            snowfall = band_precip[band[t]] * (1.0f0 - rain_fraction(band_tair[band[t]]))
+            acc_sf += ifelse(isnan(snowfall), 0.0f0, w_total * snowfall)
+        end
     end
 
     active = !isnan(total_w) & (total_w >= 1.0f-6)
@@ -105,6 +117,8 @@ end
     maybe_store!(sc_out, i, coverage_masked)
     maybe_store!(sm_out, i, ifelse(land, acc_sm, NaN32))
     maybe_store!(sd_out, i, ifelse(land, acc_sd / 1.0f3, NaN32))  # mm -> m
+    maybe_store!(sf_out, i, ifelse(land, acc_sf, NaN32))
+    maybe_store!(ssub_out, i, ifelse(land, acc_ssub, NaN32))
 
     # Snow-presence mask: cells with meaningful snow coverage (NaN compares false)
     present = swe_masked > 0.0f0
@@ -157,6 +171,8 @@ struct OutputBuffers{M}
     snow_coverage::Union{M, Nothing}
     snow_melt::Union{M, Nothing}
     snow_depth::Union{M, Nothing}
+    snowfall::Union{M, Nothing}
+    snowpack_sublimation::Union{M, Nothing}
 end
 
 """
@@ -183,6 +199,8 @@ function OutputBuffers(template::AbstractVector, selected_outputs, config::Cfg)
         buffer(@optic(_.output_buffers.snow_coverage)),
         buffer(@optic(_.output_buffers.snow_melt)),
         buffer(@optic(_.output_buffers.snow_depth)),
+        buffer(@optic(_.output_buffers.snowfall)),
+        buffer(@optic(_.output_buffers.snowpack_sublimation)),
     )
 end
 
@@ -196,7 +214,7 @@ function process_daily_outputs!(model)
     (; transpiration, canopy_evaporation, water_storage, snow_storage, canopy_sublimation) = model.canopy_variables
     (; snow_band_area_fraction) = model.grid_parameters
 
-    (; snow_water_equivalent, melt, depth) = model.snow_variables
+    (; snow_water_equivalent, melt, depth, sublimation, band_precipitation, band_air_temperature) = model.snow_variables
     snow_albedo = model.snow_variables.albedo
     snow_surface_temperature = model.snow_variables.surface_temperature
     snow_coverage = model.snow_variables.coverage
@@ -211,6 +229,7 @@ function process_daily_outputs!(model)
         out.potential_evaporation, out.net_radiation, out.transpiration,
         out.canopy_evaporation, out.water_storage, out.canopy_snow, out.canopy_sublimation,
         out.snow_water_equivalent, out.snow_coverage, out.snow_melt, out.snow_depth,
+        out.snowfall, out.snowpack_sublimation,
         out.snow_albedo, out.snow_surface_temperature, out.surface_temperature,
     )
     if any(!isnothing, outputs)
@@ -219,7 +238,9 @@ function process_daily_outputs!(model)
             outputs...,
             potential_evaporation, net_radiation, transpiration, canopy_evaporation, water_storage,
             snow_storage, canopy_sublimation,
-            snow_water_equivalent, snow_coverage, melt, depth, snow_albedo, snow_surface_temperature,
+            snow_water_equivalent, snow_coverage, melt, depth,
+            sublimation, band_precipitation, band_air_temperature,
+            snow_albedo, snow_surface_temperature,
             surface_temperature,
             canopy_coverage, vegetation_fraction, snow_band_area_fraction,
             model.tiles.cell_tiles, model.tiles.band,
