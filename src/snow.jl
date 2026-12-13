@@ -1,4 +1,4 @@
-using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, LATICE,
+using .Constants: SIGMA, NEW_SNOW_ALB, ALB_ACCUM_A, ALB_ACCUM_B, ALB_THAW_A, ALB_THAW_B, TRACESNOW_MM, NEW_SNOW_THRESH_MM, MAX_SURFACE_SWE_MM, LIQUID_WATER_CAP, VCPICE_WQ, SPECIFIC_HEAT_WATER, LATICE,
     K_L, EMISSIVITY, T_FREEZE, DAY_SEC, MIN_RAIN_TEMP, MAX_SNOW_TEMP,
     WIND_HEIGHT, DISPLACEMENT_HEIGHT_RATIO, G, RHO_W, MM_IN_M, NEW_SNOW_DENSITY, MAX_NEW_SNOW_DENSITY,
     MM_PER_INCH, IN_PER_M, COMPACTION_DEPTH, COMPACTION_EXP, MAX_DAILY_COMPACTION,
@@ -437,7 +437,7 @@ end
     # Add rain heat energy
     rain_heat = ifelse(
         (p_rain > 0.0f0) & (current_swe > 0.0f0) & (t_avg > 0.0f0),
-        4186.0f0 * (p_rain / 1000.0f0) * t_avg,
+        SPECIFIC_HEAT_WATER * p_rain * t_avg,  # rain in mm is kg/m²
         0.0f0
     )
     current_cc = min(current_cc + rain_heat, 0.0f0)
