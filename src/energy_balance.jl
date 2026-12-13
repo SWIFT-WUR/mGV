@@ -387,8 +387,8 @@ end
                     architectural_resistance[t]
             ) / ra
         else
-            # Bare soil (last vegetation class) and leafless vegetation: no canopy resistance
-            resistance_ratio = architectural_resistance[t] / ra
+            # Bare soil (last vegetation class) and vegetation without leaves: the surface is soil
+            resistance_ratio = SOIL_ARCHITECTURAL_RESISTANCE / ra  # both in s/m
         end
 
         potential_evaporation[t] = max(
