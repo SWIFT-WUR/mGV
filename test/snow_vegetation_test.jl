@@ -145,8 +145,10 @@ end
         # Rain
         @test run_catch(p = 2.0f0, tair = 5.0f0).branch_snow == 0
         # Short vegetation, or the snow model off: the leaves take the precipitation as rain
-        for r in (run_catch(p = 2.0f0, tair = -5.0f0, overstory = 0.0f0),
-                  run_catch(p = 2.0f0, tair = -5.0f0, enable_snow = false))
+        for r in (
+                run_catch(p = 2.0f0, tair = -5.0f0, overstory = 0.0f0),
+                run_catch(p = 2.0f0, tair = -5.0f0, enable_snow = false),
+            )
             @test r.branch_snow == 0
             @test r.leaf_water ≈ mx
             @test r.throughfall ≈ 1.84       # (0.3 + 2 - 0.5) * 0.8 + 2 * 0.2
