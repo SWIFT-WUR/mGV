@@ -356,6 +356,56 @@ end
     @test water_is_kept(50, weather.precipitation, snowpack)
 end
 
+"""
+Two snowpacks made by `new_snowpacks(2; snowpack...)`, with the same snow and weather: the
+first in the open, the second under a 20 m forest (canopy coverage 0.8, leaf area index 4).
+"""
+function open_and_forest_snowpacks(; snowpack...)
+    model = new_snowpacks(2; snowpack...)
+    forest = model.vegetation_parameters
+    forest.overstory[2] = 1
+    forest.canopy_coverage[2] = 0.8
+    forest.radiation_attenuation[2] = 0.5
+    forest.lai[2] = 4
+    forest.roughness_length[2] = 2                                  # [m]
+    forest.displacement_height[2] = mGV.DISPLACEMENT_HEIGHT_RATIO * 20  # [m]
+    forest.wind_attenuation[2] = 0.5
+    return model
+end
+
+@testset "Snow under a forest on a clear, cold night" begin
+    # No sun and a cold, clear sky (emissivity about 0.6): in the open the snow radiates its
+    # heat to the sky and cools well below the air. Under the forest it gets the longwave of
+    # the canopy, at air temperature, instead, so it stays warmer.
+    model = open_and_forest_snowpacks(
+        swe = 100, cold_content = cold_content_of(100, -15), surface_temperature = -15,
+    )
+    snow = simulate_day!(
+        model; air_temperature = -15, sunlight = 0, sky_radiation = 150,
+        air_pressure = 60, vapor_pressure = 0.12, wind_speed = 2, day_of_year = 15,
+    )
+    # setup: nothing melts, so the surface temperature follows the energy balance
+    @test all(snow.melt .== 0)
+    @test snow.surface_temperature[1] < -15                        # open: colder than the air
+    @test snow.surface_temperature[2] > snow.surface_temperature[1] # forest: warmer
+    @test snow.cold_content[2] > snow.cold_content[1]
+end
+
+@testset "Snow under a forest on a sunny, mild day" begin
+    # Strong sun on melting snow: the canopy shades the snow far more than its longwave
+    # (at 3 °C, against a sky of 280 W/m²) and the air between the trunks warm it
+    model = open_and_forest_snowpacks(swe = 100, melting = 1)
+    snow = simulate_day!(
+        model; air_temperature = 3, sunlight = 390, sky_radiation = 280,
+        air_pressure = 70, vapor_pressure = 0.6, wind_speed = 2, day_of_year = 120,
+    )
+    # setup: the snow melts in the open and under the forest
+    @test snow.snow_water_equivalent[1] < 100
+    @test snow.snow_water_equivalent[2] < 100
+    # Under the forest less melts
+    @test snow.snow_water_equivalent[2] > snow.snow_water_equivalent[1]
+end
+
 @testset "Melting snow splits its energy between melt and vapour" begin
     seconds_per_day = 86_400
     vapour_energy(sublimation) = sublimation * mGV.LAT_VAP / seconds_per_day  # [W/m²]

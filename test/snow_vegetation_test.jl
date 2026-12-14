@@ -73,6 +73,173 @@ end
     end
 end
 
+@testset "Snow caught on the branches (kernel)" begin
+    # One tile of tall vegetation: canopy coverage 0.8, leaf capacity 0.5 mm per canopy area,
+    # so a leaf area index of 0.5 * 0.8 / K_L = 4. Branch snow and throughfall are per tile
+    # area, leaf water and evaporation per canopy area.
+    c = 0.8f0
+    mx = 0.5f0
+    w0 = 0.3f0
+    function run_catch(; p, tair, held = 0.0f0, e = 0.0f0, overstory = 1.0f0, enable_snow = true)
+        throughfall = zeros(Float32, 1)
+        leaf_water = [w0]
+        evaporation = [e]
+        branch_snow = [held]
+        mGV.water_canopy_storage_kernel!(CPU())(
+            throughfall, leaf_water, [mx], evaporation, [p], [c], Int32[1], [overstory],
+            [0.0f0], branch_snow, [tair], enable_snow; ndrange = 1
+        )
+        return (;
+            throughfall = throughfall[1], leaf_water = leaf_water[1],
+            evaporation = evaporation[1], branch_snow = branch_snow[1],
+        )
+    end
+
+    @testset "empty branches catch the snowfall on the canopy" begin
+        # At -5 °C the branches hold 0.5 mm per unit of leaf area: 2 mm
+        r = run_catch(p = 2.0f0, tair = -5.0f0, e = 0.2f0)
+        @test r.branch_snow ≈ 1.6        # all snowfall on the canopy: 2 * 0.8
+        @test r.throughfall ≈ 0.4        # the snowfall beside the canopy: 2 * 0.2
+        @test r.leaf_water ≈ w0          # no rain
+        @test r.evaporation == 0         # leaves carrying snow do not evaporate
+    end
+
+    @testset "fuller branches catch a smaller share" begin
+        # 1.5 of 2 mm held: a quarter of the snowfall on the canopy is caught, 0.4 mm
+        r = run_catch(p = 2.0f0, tair = -5.0f0, held = 1.5f0)
+        @test r.branch_snow ≈ 1.9
+        @test r.throughfall ≈ 1.6        # 2 - 0.4
+    end
+
+    @testset "never more than the room left" begin
+        # A quarter of 10 * 0.8 is 2 mm, but only 0.5 mm of room is left
+        r = run_catch(p = 10.0f0, tair = -5.0f0, held = 1.5f0)
+        @test r.branch_snow ≈ 2.0
+        @test r.throughfall ≈ 9.5
+    end
+
+    @testset "sticky snow: the capacity rises from -3 °C to -1 °C" begin
+        # Heavy snowfall fills the branches to their capacity: 2 mm at 1×, 8 mm at 4×
+        @test run_catch(p = 20.0f0, tair = -5.0f0).branch_snow ≈ 2.0    # 1×
+        @test run_catch(p = 20.0f0, tair = -2.0f0).branch_snow ≈ 5.0    # 2.5×
+        @test run_catch(p = 20.0f0, tair = -0.75f0).branch_snow ≈ 8.0   # 4×
+    end
+
+    @testset "thin snow falls off on a day without snowfall" begin
+        # Below 1 mm per canopy area (0.8 mm per tile area) the snow falls to the ground
+        r = run_catch(p = 0.0f0, tair = -5.0f0, held = 0.5f0, e = 0.2f0)
+        @test r.branch_snow == 0
+        @test r.throughfall ≈ 0.5
+        @test r.evaporation ≈ 0.2        # bare leaves evaporate again
+        @test r.leaf_water ≈ 0.1
+        # Thicker snow stays
+        r = run_catch(p = 0.0f0, tair = -5.0f0, held = 1.0f0, e = 0.2f0)
+        @test r.branch_snow ≈ 1.0
+        @test r.throughfall == 0
+        @test r.evaporation == 0
+        # Thin snow stays on a day with snowfall
+        @test run_catch(p = 0.5f0, tair = -5.0f0).branch_snow ≈ 0.4
+    end
+
+    @testset "no snow on the branches" begin
+        # Rain
+        @test run_catch(p = 2.0f0, tair = 5.0f0).branch_snow == 0
+        # Short vegetation, or the snow model off: the leaves take the precipitation as rain
+        for r in (run_catch(p = 2.0f0, tair = -5.0f0, overstory = 0.0f0),
+                  run_catch(p = 2.0f0, tair = -5.0f0, enable_snow = false))
+            @test r.branch_snow == 0
+            @test r.leaf_water ≈ mx
+            @test r.throughfall ≈ 1.84       # (0.3 + 2 - 0.5) * 0.8 + 2 * 0.2
+        end
+    end
+
+    @testset "water balance" begin
+        # Precipitation = throughfall + change in branch snow + (change in leaf water + evaporation) * c
+        for p in (0.0f0, 0.5f0, 2.0f0, 10.0f0), tair in (-5.0f0, -0.75f0, 0.0f0, 5.0f0),
+                held in (0.0f0, 0.5f0, 1.5f0), e in (0.0f0, 0.2f0)
+            r = run_catch(; p, tair, held, e)
+            @test r.throughfall + (r.branch_snow - held) + c * (r.leaf_water - w0 + r.evaporation) ≈ p atol = 1.0f-5
+        end
+    end
+end
+
+@testset "Melt and sublimation of the snow on the branches (kernel)" begin
+    # One tile of tall vegetation, as above: coverage 0.8, leaf capacity 0.5 mm
+    c = 0.8f0
+    mx = 0.5f0
+    w0 = 0.3f0
+    warm = (; tair = 5.0f0, swdown = 400.0f0, lwdown = 320.0f0, vp = 0.8f0)    # melts
+    cold = (; tair = -10.0f0, swdown = 50.0f0, lwdown = 200.0f0, vp = 0.1f0)   # dry air: sublimates
+    function run_branch_snow(weather; held, snowpack_temperature = NaN32, ground_temperature = weather.tair)
+        branch_snow = [held]
+        leaf_water = [w0]
+        throughfall = zeros(Float32, 1)
+        sublimation = [99.0f0]   # must be reset
+        mGV.canopy_snow_kernel!(CPU())(
+            branch_snow, leaf_water, throughfall, sublimation,
+            [mx], [c], [0.5f0], [50.0f0], [snowpack_temperature], [ground_temperature],
+            [weather.tair], [weather.swdown], [weather.lwdown], [100.0f0], [weather.vp],
+            Int32[1], Int32[1]; ndrange = 1
+        )
+        return (;
+            branch_snow = branch_snow[1], leaf_water = leaf_water[1],
+            throughfall = throughfall[1], sublimation = sublimation[1],
+        )
+    end
+    # Branch snow and leaf water before = after + sublimation + drip, per tile area
+    balanced(r, held) = isapprox(
+        held + c * w0, r.branch_snow + c * r.leaf_water + r.sublimation + r.throughfall; atol = 1.0f-4
+    )
+
+    @testset "no branch snow: nothing happens" begin
+        r = run_branch_snow(warm; held = 0.0f0)
+        @test r.branch_snow == 0
+        @test r.leaf_water == w0
+        @test r.throughfall == 0
+        @test r.sublimation == 0
+    end
+
+    @testset "warm: the snow melts into the leaves and drips" begin
+        r = run_branch_snow(warm; held = 40.0f0)
+        @test 0 < r.branch_snow < 40
+        @test r.leaf_water ≈ mx          # the melt fills the leaves...
+        @test r.throughfall > 0          # ...and the rest drips
+        @test balanced(r, 40.0f0)
+        # Little snow melts away completely
+        r = run_branch_snow(warm; held = 0.8f0)
+        @test r.branch_snow == 0
+        @test balanced(r, 0.8f0)
+    end
+
+    @testset "cold: the leaf water freezes onto the snow, which sublimates" begin
+        r = run_branch_snow(cold; held = 5.0f0)
+        @test r.leaf_water == 0
+        @test r.throughfall == 0
+        @test r.sublimation > 0
+        @test balanced(r, 5.0f0)
+    end
+
+    @testset "the longwave from below: the snowpack, or else the ground" begin
+        on_snowpack = run_branch_snow(warm; held = 40.0f0, snowpack_temperature = -5.0f0, ground_temperature = 10.0f0)
+        on_ground = run_branch_snow(warm; held = 40.0f0, ground_temperature = 10.0f0)
+        @test on_ground.branch_snow < on_snowpack.branch_snow   # warm ground melts more
+    end
+end
+
+@testset "Wind under the canopy" begin
+    # A 20 m forest: displacement height 0.67 * 20, roughness length 2 m; snow roughness 0.5 mm
+    d = mGV.DISPLACEMENT_HEIGHT_RATIO * 20.0f0
+    z0 = 2.0f0
+    z0_snow = 0.0005f0
+    r(n, wind) = mGV.under_canopy_resistance(z0, d, n, wind, z0_snow)
+
+    @test isfinite(r(0.5f0, 2.0f0)) && r(0.5f0, 2.0f0) > 0
+    @test r(0.5f0, 4.0f0) ≈ r(0.5f0, 2.0f0) / 2     # inverse to the wind
+    @test r(3.0f0, 2.0f0) > r(0.5f0, 2.0f0)         # a denser canopy slows the wind more
+    # Slower than the same wind over open snow, with a log profile from 2 m
+    @test r(0.5f0, 2.0f0) > log(2.0f0 / z0_snow + 1.0f0)^2 / (0.16f0 * 2.0f0)
+end
+
 @testset "Vegetation under snow (Mekong)" begin
     cfg = mekong_test_config()
     model = mGV.Model(cfg; backend = "cpu")
