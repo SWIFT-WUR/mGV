@@ -328,6 +328,7 @@ end
             @test snowpack.snowpack_water == 0
             @test water_is_kept(swe_before, weather.precipitation, snowpack)
             @test snowpack.soil_influx == snowpack.melt
+            @test snowpack.depth == 0
         end
     end
 end
@@ -354,6 +355,80 @@ end
     @test snowpack.sublimation < 0
     @test snowpack.melt == 0
     @test water_is_kept(50, weather.precipitation, snowpack)
+end
+
+@testset "Snow density (VIC's compaction scheme)" begin
+    # `snow_density(depth, swe, new_snow, tair, tsnow)`: depth [m] and SWE [mm] at the start of
+    # the day, today's snowfall [mm], air and snow temperature [°C]. Returns kg/m³.
+    density = mGV.snow_density
+
+    @testset "the values of VIC's formulas" begin
+        rtol = 1.0f-5
+
+        # New snow on bare ground at -20 °C (below 0 °F): a new pack of 50 kg/m³, 0.2 m deep.
+        # It settles 0.0166 m in the day under the weight of half its 10 mm
+        @test density(0.0f0, 0.0f0, 10.0f0, -20.0f0, -20.0f0) ≈ 54.535773 rtol = rtol
+        # 10 mm of new snow at -5 °C (102.9 kg/m³) on a pack of 100 mm, 0.4 m deep: it
+        # compacts the pack by 0.0469 m and adds 0.0972 m; then all of it settles 0.0231 m
+        @test density(0.4f0, 100.0f0, 10.0f0, -5.0f0, -5.0f0) ≈ 257.511225 rtol = rtol
+        # The same pack without new snow: settling only, 0.0166 m
+        @test density(0.4f0, 100.0f0, 0.0f0, -5.0f0, -5.0f0) ≈ 260.799229 rtol = rtol
+        # 100 mm of new snow on 1 mm of snow, 0.01 m deep: the compaction (0.32 m) is capped
+        # at 90 % of the depth, leaving 0.001 m under 2 m of new snow, which settles 1.664 m
+        @test density(0.01f0, 1.0f0, 100.0f0, -20.0f0, -20.0f0) ≈ 299.891125 rtol = rtol
+    end
+
+    @testset "new snow: 50 kg/m³ below 0 °F, at most 400 kg/m³" begin
+        # The air temperature only sets the density of the new snow
+        on_a_pack(tair) = density(0.4f0, 100.0f0, 10.0f0, tair, -5.0f0)
+        @test on_a_pack(-30.0f0) == on_a_pack(-20.0f0)   # both below 0 °F (-17.8 °C)
+        @test on_a_pack(30.0f0) == on_a_pack(20.0f0)     # both above the cap
+        @test on_a_pack(-5.0f0) > on_a_pack(-20.0f0)     # warmer new snow is denser
+    end
+
+    @testset "settling" begin
+        # Without new snow, the pack only gets denser
+        for (depth, swe) in ((0.4f0, 100.0f0), (0.05f0, 5.0f0), (2.0f0, 600.0f0))
+            @test density(depth, swe, 0.0f0, -5.0f0, -5.0f0) > swe / depth  # kg/m³: mm / m
+        end
+        # Warm snow settles faster
+        @test density(0.4f0, 100.0f0, 0.0f0, -5.0f0, -1.0f0) > density(0.4f0, 100.0f0, 0.0f0, -5.0f0, -10.0f0)
+        # A heavier pack of the same density settles faster
+        @test density(0.8f0, 200.0f0, 0.0f0, -5.0f0, -5.0f0) > density(0.4f0, 100.0f0, 0.0f0, -5.0f0, -5.0f0)
+    end
+end
+
+@testset "Snow depth in the snow model" begin
+    @testset "snowfall on bare ground" begin
+        # Checks how the kernel uses `snow_density`, not the density values (those are checked
+        # in "Snow density (VIC's compaction scheme)"): the expected depth is computed with
+        # `snow_density` itself, so a wrong density would pass here. What it catches is a wrong
+        # call: depth, SWE or snowfall in the wrong units or order, or a depth that is not the
+        # SWE over the density of the day's snow at the end-of-day snow temperature
+        weather = INDUS_WEATHER.snowfall
+        snowpack = first_snowpack(simulate_indus_day(weather; swe = 0, depth = 0))
+        @test snowpack.snow_water_equivalent > 0
+        rho = mGV.snow_density(
+            0.0f0, 0.0f0, Float32(weather.precipitation), Float32(weather.air_temperature),
+            snowpack.surface_temperature,
+        )
+        @test snowpack.depth ≈ snowpack.snow_water_equivalent / rho * 1000  # mm
+    end
+
+    @testset "a cold pack settles day after day" begin
+        # 100 mm at 250 kg/m³ on cold, dry days: the depth shrinks. This assumes the frost the
+        # snow gains from the air adds less depth than settling takes away (estimated by hand:
+        # about 0.16 % against 1.6 % of the depth a day)
+        weather = INDUS_WEATHER.cold_day
+        place = (; weather.latitude, weather.annual_precipitation)
+        model = new_snowpacks(; place..., swe = 100, depth = 400, cold_content = cold_content_of(100, -10))
+        depth = 400.0f0
+        for day in 1:2
+            snow = simulate_day!(model; Base.structdiff(weather, place)...)
+            @test first(snow.depth) < depth
+            depth = first(snow.depth)
+        end
+    end
 end
 
 """
