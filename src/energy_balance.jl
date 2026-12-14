@@ -169,7 +169,8 @@ function ground_resistance(roughness, displacement, is_tall, soil_roughness, cov
 
     # --- Bare soil in the gaps: resistance [s/m] ---
     # Open soil without displacement height. The wind that the vegetation slowed down is used as if it were
-    # the wind at WIND_HEIGHT; the stability of the air is taken over WIND_HEIGHT, with the near-ground wind of the gaps
+    # measured at WIND_HEIGHT. The stability correction is computed for the air between the soil and WIND_HEIGHT,
+    # using the wind 2 m above the soil in the gaps
     soil_neutral_resistance, soil_wind_2m = near_ground_resistance(soil_roughness, 0.0f0, WIND_HEIGHT, wind_2m)
     soil_stability = stability_correction(WIND_HEIGHT, soil_roughness, tsurf, tair, soil_wind_2m)
     soil_resistance = soil_neutral_resistance / soil_stability
