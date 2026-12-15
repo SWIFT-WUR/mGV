@@ -132,7 +132,7 @@ ground_radiation(temperature) = 0.97 * 5.67e-8 * (temperature + 273.15)^4
         # (√(7.7 * 2.2): half quartz) and 0.57 of water
         rtol = 1.0e-6
         dry = properties(water_fraction = 0)
-        @test dry.conductivity[1] ≈ 0.2475220 rtol = rtol
+        @test dry.conductivity[1] ≈ 0.247522 rtol = rtol
         @test dry.heat_capacity[1] ≈ 1_200_520 rtol = rtol    # 0.6 solids, 0.4 air
 
         half_full = properties(water_fraction = 0.2)
