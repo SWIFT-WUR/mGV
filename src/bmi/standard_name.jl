@@ -79,6 +79,16 @@ const standard_name_map = OrderedDict{String, ParameterMetadata}(
         tags = [:surface_energy_variables],
         output_name = "total_et",
     ),
+    "soil_surface__downward_energy_flux" => ParameterMetadata(;
+        lens = @optic(_.surface_energy_variables.ground_heat_flux),
+        unit = Unit(; J = 1, s = -1, m = -2),
+        description = "Heat going into the soil, positive downward: conduction plus the change in heat stored in the top soil layer",
+        gridtype = GRIDS["2D_grid"],
+        input = false,
+        output = true,
+        tags = [:surface_energy_variables],
+        output_name = "ground_heat_flux",
+    ),
     #TODO do we want to expose these variables?
     # "energy_error" => ParameterMetadata(;
     #     lens = @optic(_.surface_energy_variables.energy_error),
@@ -129,11 +139,12 @@ const standard_name_map = OrderedDict{String, ParameterMetadata}(
     "soil__temperature" => ParameterMetadata(;
         lens = @optic(_.soil_variables.temperature),
         unit = Unit(; degC = 1),
-        description = "",
+        description = "Soil temperature, mean per layer",
         gridtype = GRIDS["soil_grid"],
         input = false,
         output = true,
         tags = [:soil_variables_layer],
+        output_name = "soil_temperature",
     ),
     "soil__ice_fraction" => ParameterMetadata(;
         lens = @optic(_.soil_variables.ice_fraction),

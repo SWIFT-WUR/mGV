@@ -3,7 +3,7 @@
 mGV writes the output of each simulated year to the directory specified by `dir` in the `[output]`
 section of the config file: one `.nc` file for NetCDF, or one `.zarr` folder for Zarr.
 Output variables are written for each simulated time step (daily by default) and grid cell. Soil
-moisture is also output separately for each soil layer.
+moisture and soil temperature are output separately for each soil layer.
 
 ## Choosing output variables
 

@@ -9,6 +9,7 @@ struct SurfaceEnergyVariables{M <: AbstractVector, T <: AbstractVector}
     soil_potential_evaporation::T
     total_evapotranspiration::M
     snow_sublimation::M
+    ground_heat_flux::M
 
     # Derived/intermediate
     aerodynamic_resistance::T
@@ -28,6 +29,7 @@ function SurfaceEnergyVariables(grid_dims, tile_dims)
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
+        zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, tile_dims),
@@ -77,6 +79,7 @@ struct SoilVariables{M <: AbstractVector, T <: AbstractArray}
     # State
     moisture::T
     temperature::T
+    node_temperature::T  # (ncells, 2): ground surface and bottom of layer 1 [°C]
     ice_fraction::T
 
     # Fluxes
@@ -100,6 +103,7 @@ function SoilVariables(grid_dims, soil_dims)
     return SoilVariables(
         zeros(Float32, soil_dims),
         zeros(Float32, soil_dims),
+        zeros(Float32, (grid_dims[1], 2)),
         zeros(Float32, soil_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
