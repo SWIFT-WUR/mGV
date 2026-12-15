@@ -81,3 +81,20 @@ function check_if_settable(model::Model, name::String)
     (; input) = check_name(model, name)
     return input
 end
+
+"""
+    sync_soil_moisture!(model::Model, name::String)
+
+Keep the soil moisture of the cells and of their tiles consistent after the variable `name`
+was set. HYLA stores the soil water per tile: a value set per cell is divided over the tiles
+of the cell, and values set per tile are added up to the cell. Does nothing for other variables.
+"""
+function sync_soil_moisture!(model::Model, name::String)
+    variable = first(split(name, "_layer_"))
+    if variable == "soil__moisture"
+        divide_moisture_over_tiles!(model)
+    elseif variable == "soil__moisture~tile"
+        aggregate_soil!(model)
+    end
+    return nothing
+end
