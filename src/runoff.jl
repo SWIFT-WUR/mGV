@@ -119,13 +119,6 @@ function calculate_surface_runoff!(
     return nothing
 end
 
-function calculate_total_runoff!(total_runoff, surface_runoff, subsurface_runoff)
-
-    @. total_runoff = surface_runoff + subsurface_runoff
-
-    return nothing
-end
-
 function calculate_interlayer_drainage(Ksat, current_moist, max_moist, resid_moist, expt)
     EPS = 1.0f-6  # limit eps to 1e-6 as
 
@@ -189,14 +182,14 @@ moisture, and spill excess moisture of layers 2 and 3 upwards. Returns the new s
 `state` is `(sm1, sm2, sm3, tot_spill_1, tot_drain_1, tot_drain_2, tot_baseflow)`: the
 moisture of the 3 layers, and the spill out of layer 1, the drainage out of layers 1 and 2,
 and the baseflow, summed over the sub-steps so far. `fluxes` holds the `inflow`, soil `evap`
-and transpiration `t1`-`t3` of one sub-step; `params` the cell's soil and baseflow
+and transpiration `t1` and `t2` of one sub-step (layer 3 has no roots); `params` the cell's soil and baseflow
 parameters (see `runoff_drainage_kernel!`).
 """
 @inline function runoff_substep(state, fluxes, params)
     sm1, sm2, sm3, tot_spill_1, tot_drain_1, tot_drain_2, tot_baseflow = state
     (; max1, max2, max3, res1, res2, res3, k1, k2, exp1, exp2, Dsmax, Ds, Ws, c_expt) = params
     inflow_sub, evap_sub = fluxes.inflow, fluxes.evap
-    t1_sub, t2_sub, t3_sub = fluxes.t1, fluxes.t2, fluxes.t3
+    t1_sub, t2_sub = fluxes.t1, fluxes.t2
     zero = 0.0f0
 
     # Water arriving in this sub-step only drains in the next one
@@ -232,10 +225,10 @@ parameters (see `runoff_drainage_kernel!`).
     end
 
     # ==================== LAYER 3 ====================
-    sm3_avail = max(sm3 + d_2 - t3_sub, zero)
+    sm3_avail = max(sm3 + d_2, zero)
     b = min(base_pot * INV_RUNOFF_SUBSTEPS, max(sm3_avail - res3, zero))
 
-    sm3 = sm3 + d_2 - t3_sub - b
+    sm3 = sm3 + d_2 - b
 
     # Residual floor for L3
     # If baseflow caused L3 to go below resid, reduce baseflow to compensate.
@@ -286,9 +279,7 @@ end
 
     i = cell[t]
 
-    tiny = 1.0f-9
     zero = 0.0f0
-    one = 1.0f0
 
     # Load values for the cell (i) of this tile (t)
     max1, max2, max3 = moisture_max[i, 1], moisture_max[i, 2], moisture_max[i, 3]
@@ -307,11 +298,9 @@ end
     sm2 = soil_moisture[t, 2]
     sm3 = soil_moisture[t, 3]
 
-    # Transpiration handling
-    n_trans_layers = size(transpiration, 2)
+    # Transpiration: the bottom layer has no roots
     t1 = transpiration[t, 1]
-    t2 = (n_trans_layers >= 2) ? transpiration[t, 2] : zero
-    t3 = (n_trans_layers >= 3) ? transpiration[t, 3] : zero
+    t2 = transpiration[t, 2]
 
     inflow = surface_inflow[t]
     evap = soil_evap[t]
@@ -322,7 +311,6 @@ end
         evap = evap * INV_RUNOFF_SUBSTEPS,
         t1 = t1 * INV_RUNOFF_SUBSTEPS,
         t2 = t2 * INV_RUNOFF_SUBSTEPS,
-        t3 = t3 * INV_RUNOFF_SUBSTEPS,
     )
     params = (;
         max1, max2, max3, res1, res2, res3, k1, k2, exp1, exp2,
