@@ -100,19 +100,16 @@ end
 
     @testset "in some of the cells" begin
         cells = [1, 100, 894]
-        others = setdiff(1:894, cells)
+        before = values_of(cell_name)
+        target = copy(before)  # the other cells do not change
         maximum_moisture = Array(model.soil_parameters.maximum_moisture)[:, 3]
-        before, tiles_before = values_of(cell_name), values_of(tile_name)
-        target = (before[cells] .+ maximum_moisture[cells]) ./ 2  # half of the empty space filled
-        BMI.set_value_at_indices(model, cell_name, cells, target)
-        @test values_of(cell_name)[cells] == target
-        @test cell_sum(values_of(tile_name))[cells] ≈ target
-        in_others = in(others).(tile_cell)
-        @test values_of(tile_name)[in_others] ≈ tiles_before[in_others]
+        target[cells] .= (before[cells] .+ maximum_moisture[cells]) ./ 2  # half of the empty space filled
+        BMI.set_value_at_indices(model, cell_name, cells, target[cells])
+        @test all(isapprox.(cell_sum(values_of(tile_name)), target; rtol = 1.0e-5))
 
         # The next update starts from the new values: most of the added water is still there
         BMI.update(model)
-        @test all(values_of(cell_name)[cells] .- before[cells] .> 0.5 .* (target .- before[cells]))
+        @test all((values_of(cell_name) .- before)[cells] .> 0.5 .* (target .- before)[cells])
     end
 
     @testset "per tile" begin

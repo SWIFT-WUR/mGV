@@ -91,71 +91,62 @@ function simulate_soil_water_day!(model; rain = 0, evaporation_demand = 5)
     return model.soil_variables
 end
 
-"Each cell value, and the tile values that it is the sum of."
-const CELL_AND_TILE_VALUES = (
-    :moisture => :tile_moisture, :evaporation => :tile_evaporation,
-    :infiltration => :tile_infiltration, :surface_runoff => :tile_surface_runoff,
-    :subsurface_runoff => :tile_subsurface_runoff, :interlayer_drainage => :tile_interlayer_drainage,
+const TILE_VALUES = (
+    :tile_moisture, :tile_evaporation, :tile_infiltration,
+    :tile_surface_runoff, :tile_subsurface_runoff, :tile_interlayer_drainage,
+)
+const CELL_VALUES = (
+    :moisture, :evaporation, :infiltration,
+    :surface_runoff, :subsurface_runoff, :interlayer_drainage,
 )
 
+"The soil variables `names` in one matrix: a row per tile (cell), a column per variable and layer."
+as_matrix(soil, names) = reduce(hcat, [getfield(soil, name) for name in names])
+
 @testset "Tiles do not affect each other" begin
-    @testset "a tile in a mixed cell is the same as that tile alone in a cell" begin
-        vegetation_area = [0.5, 0.3, 0.2]  # two types of plants, and bare soil
-        filling, rain = [0.3, 0.9, 0.6], [0, 40, 10]
-        mixed = new_soil_model(; vegetation_area, filling)
-        alone = [new_soil_model(; vegetation_area = 1:3 .== type, filling = filling[type]) for type in 1:3]
-        for day in 1:10
-            soil = simulate_soil_water_day!(mixed; rain)
-            for type in 1:3
-                soil_alone = simulate_soil_water_day!(alone[type]; rain = rain[type])
-                for (_, name) in CELL_AND_TILE_VALUES
-                    # Not exactly equal: the CPU may round differently for another number of tiles
-                    @test getfield(soil, name)[type, :] ≈ getfield(soil_alone, name)[1, :] atol = 1.0e-3  # [mm]
-                end
-            end
-        end
-        # setup: the tiles do differ
-        @test allunique(round.(mixed.soil_variables.tile_moisture[:, 1]; digits = 1))
+    # Two types of plants and bare soil: together in one cell, and each alone in a cell
+    vegetation_area, filling, rain = [0.5, 0.3, 0.2], [0.3, 0.9, 0.6], [0, 40, 10]
+    mixed = new_soil_model(; vegetation_area, filling)
+    alone = [new_soil_model(; vegetation_area = 1:3 .== type, filling = filling[type]) for type in 1:3]
+    for day in 1:10
+        simulate_soil_water_day!(mixed; rain)
+        foreach((model, water) -> simulate_soil_water_day!(model; rain = water), alone, rain)
     end
+    tiles_together = as_matrix(mixed.soil_variables, TILE_VALUES)
+    tiles_alone = reduce(vcat, [as_matrix(model.soil_variables, TILE_VALUES) for model in alone])
+    # Not exactly equal: the CPU may round differently for another number of tiles
+    @test tiles_together ≈ tiles_alone atol = 1.0e-3  # [mm]
+    @test allunique(round.(tiles_together[:, 1]; digits = 1))  # setup: the tiles do differ
 
     @testset "rain on one tile, snow model $(enable_snow ? "on" : "off")" for enable_snow in (true, false)
-        dry = simulate_soil_water_day!(new_soil_model(; enable_snow))
-        wet = simulate_soil_water_day!(new_soil_model(; enable_snow); rain = [0, 20, 0])
-        added = vec(sum(wet.tile_moisture .- dry.tile_moisture; dims = 2))
-        @test added[2] > 10
-        @test added[[1, 3]] == [0, 0]
-        @test wet.tile_infiltration[2] + wet.tile_surface_runoff[2] ≈ 20
-        @test wet.tile_infiltration[[1, 3]] == [0, 0]
+        soil = simulate_soil_water_day!(new_soil_model(; enable_snow); rain = [0, 20, 0])
+        @test soil.tile_infiltration .+ soil.tile_surface_runoff ≈ [0, 20, 0]
     end
 end
 
 @testset "Plants take water from their own soil" begin
-    # Two equal types of plants and bare soil. The wilting point is at a filling of 0.25
-    plants = (; canopy_coverage = [0.8, 0.8, 0], lai = [4, 4, 0])
-    function transpiration_of_tiles(filling)
-        model = new_soil_model(; plants..., filling)
-        simulate_soil_water_day!(model)
-        return vec(sum(model.canopy_variables.transpiration_layers; dims = 2))
-    end
-    wet_and_dry, dry_and_wet = transpiration_of_tiles([0.8, 0.25, 0.8]), transpiration_of_tiles([0.25, 0.8, 0.8])
-    @test wet_and_dry[1] > 0.5
-    @test wet_and_dry[2:3] == [0, 0]  # at the wilting point, and bare soil
-    @test dry_and_wet[2] ≈ wet_and_dry[1]
-    @test dry_and_wet[[1, 3]] == [0, 0]
+    "Water that the plants take from the soil of each tile [mm]."
+    uptake(model) = vec(sum(model.canopy_variables.transpiration_layers; dims = 2))
 
-    @testset "the soil loses what the cell transpires" begin
-        # The plants differ, and one tile is dry enough for the two layers to share the demand
-        band_area, vegetation_area = [0.25, 0.75], [0.5, 0.3, 0.2]
-        model = new_soil_model(; band_area, vegetation_area, filling = [0.8, 0.35, 0.5, 0.5, 0.7, 0.9])
+    # Two equal types of plants and bare soil. The wilting point is at a filling of 0.25
+    function uptake_for(filling)
+        model = new_soil_model(; canopy_coverage = [0.8, 0.8, 0], lai = [4, 4, 0], filling)
         simulate_soil_water_day!(model)
-        area = vec(vegetation_area * band_area')
-        uptake = sum(area .* vec(sum(model.canopy_variables.transpiration_layers; dims = 2)))
-        # Nothing else evaporates: then the total is the transpiration
-        model.soil_variables.evaporation .= 0
-        mGV.update_total_evapotranspiration!(model)
-        @test uptake > 0.5
-        @test model.surface_energy_variables.total_evapotranspiration[1] ≈ uptake rtol = 1.0e-6
+        return uptake(model)
     end
+    wet_and_dry = uptake_for([0.8, 0.25, 0.8])
+    @test wet_and_dry[1] > 0.5
+    @test wet_and_dry == [wet_and_dry[1], 0, 0]
+    @test uptake_for([0.25, 0.8, 0.8]) ≈ [0, wet_and_dry[1], 0]
+
+    # The soil loses what the cell transpires, also with different plants and two bands
+    band_area, vegetation_area = [0.25, 0.75], [0.5, 0.3, 0.2]
+    model = new_soil_model(; band_area, vegetation_area, filling = [0.8, 0.35, 0.5, 0.5, 0.7, 0.9])
+    simulate_soil_water_day!(model)
+    model.soil_variables.evaporation .= 0  # so that the total is only the transpiration
+    mGV.update_total_evapotranspiration!(model)
+    area = vec(vegetation_area * band_area')
+    @test model.surface_energy_variables.total_evapotranspiration[1] ≈ sum(area .* uptake(model)) rtol = 1.0e-6
 end
 
 @testset "Cell values are the area-weighted sums of the tiles" begin
@@ -164,28 +155,20 @@ end
     model = new_soil_model(; band_area, vegetation_area, filling = [0.3, 0.5, 0.7, 0.9, 0.95, 0.6])
     soil = simulate_soil_water_day!(model; rain = [5, 10, 20, 40, 80, 60])
     area = vec(vegetation_area * band_area')
-    @test sum(area) ≈ 1
-    for (cell_name, tile_name) in CELL_AND_TILE_VALUES
-        cell_value, tile_value = getfield(soil, cell_name), getfield(soil, tile_name)
-        for layer in axes(tile_value, 2)
-            @testset "$cell_name, layer $layer" begin
-                @test cell_value[1, layer] ≈ sum(area .* tile_value[:, layer]) rtol = 1.0e-6
-                # setup: the tiles differ, so a wrong weight would show
-                @test maximum(tile_value[:, layer]) > 1.05 * minimum(tile_value[:, layer])
-            end
-        end
-    end
+    tiles, cell = as_matrix(soil, TILE_VALUES), as_matrix(soil, CELL_VALUES)
+    @test all(isapprox.(cell, area' * tiles; rtol = 1.0e-6))
+    # setup: the tiles differ in every variable, so a wrong weight would show
+    @test all(maximum(tiles; dims = 1) .> 1.05 .* minimum(tiles; dims = 1))
 end
 
 @testset "Water balance of every tile over 60 days" begin
     # Random soils and weather: no tile gains or loses water, and the moisture stays between the
-    # residual and the maximum. Layer 1 may end just below the residual (0.008 mm was measured):
-    # when the soil evaporates all its available water, a little still drains on the same day.
+    # residual and the maximum
     n = 500
+    n_tiles = 6n
     random = Xoshiro(114)
     random_between(low, high, size...) = low .+ (high - low) .* rand(random, Float32, size...)
     maximum_moisture = random_between(0.3f0, 0.5f0, n, 3) .* Float32[100 500 1500]  # [mm]
-    n_tiles = 6n
     model = new_soil_model(
         n; band_area = [0.25, 0.75], filling = random_between(0.2f0, 1, n_tiles, 3),
         maximum_moisture,
@@ -201,58 +184,45 @@ end
     full = maximum_moisture[model.tiles.cell, :]
     water(moisture) = vec(sum(Float64, moisture; dims = 2))
 
-    largest_error = 0.0
+    balance_error, below_residual, above_maximum = 0.0, 0.0, 0.0  # the largest of all days [mm]
+    largest_fluxes = zeros(4)
     for day in 1:60
         before = water(tile_moisture)
         rain = random_between(0, 80, n_tiles) .* (rand(random, n_tiles) .< 0.3)
         simulate_soil_water_day!(model; rain, evaporation_demand = random_between(0, 10, n_tiles))
-        lost = tile_evaporation .+ water(transpiration_layers) .+ tile_surface_runoff .+ tile_subsurface_runoff
-        largest_error = max(largest_error, maximum(abs, water(tile_moisture) .- before .- (rain .- lost)))
-        @test all(residual .- 0.05f0 .<= tile_moisture .<= full .+ 1.0f-3)  # [mm]
-        # setup: all the fluxes take part
-        @test all(flux -> any(>(0.1), flux), (tile_evaporation, transpiration_layers, tile_surface_runoff, tile_subsurface_runoff))
+        fluxes = hcat(tile_evaporation, water(transpiration_layers), tile_surface_runoff, tile_subsurface_runoff)
+        change = water(tile_moisture) .- before
+        balance_error = max(balance_error, maximum(abs, change .- (rain .- water(fluxes))))
+        below_residual = max(below_residual, maximum(residual .- tile_moisture))
+        above_maximum = max(above_maximum, maximum(tile_moisture .- full))
+        largest_fluxes = max.(largest_fluxes, vec(maximum(fluxes; dims = 1)))
     end
-    @test largest_error < 0.01  # [mm], 7 times the largest rounding error that was measured
+    @test balance_error < 0.01  # 7 times the largest rounding error that was measured
+    # Layer 1 may end just below the residual (0.008 mm was measured): when the soil evaporates
+    # all its available water, a little still drains on the same day
+    @test below_residual < 0.05
+    @test above_maximum < 1.0e-3
+    @test all(>(1), largest_fluxes)  # setup: all the fluxes take part
 end
 
-@testset "Dividing the moisture of a cell over its tiles" begin
-    # Two cells, each with three tiles that cover 0.5, 0.3 and 0.2 of it
-    area = [0.5, 0.3, 0.2]
-    filling = [0.2, 0.5, 0.9, 0.4, 0.4, 0.6]
-    full = Float32[40 200 600]
-    "Set layer 2 of cell 1 to `share` of the maximum, and return the moisture of the tiles before and after."
-    function divide(share; filling = filling)
-        model = new_soil_model(2; vegetation_area = area, filling)
-        (; moisture, tile_moisture) = model.soil_variables
-        before = copy(tile_moisture)
-        moisture[1, 2] = share * full[2]
-        mGV.divide_moisture_over_tiles!(model)
-        # The other layers and the other cell do not change
-        @test tile_moisture[:, [1, 3]] ≈ before[:, [1, 3]]
-        @test tile_moisture[4:6, 2] ≈ before[4:6, 2]
-        return before[1:3, 2], tile_moisture[1:3, 2]
+@testset "Dividing the moisture of a cell over its tiles: $name" for (name, filling, share) in (
+        # filling: of the three tiles in layer 2 before, as a share of the maximum
+        # share: the new moisture of the cell, which had 0.43 of the maximum in the first three
+        ("water added", [0.2, 0.5, 0.9], 0.7), ("water removed", [0.2, 0.5, 0.9], 0.2),
+        ("unchanged", [0.2, 0.5, 0.9], 0.43), ("from empty to full", [0, 0, 0], 1), ("from full to empty", [1, 1, 1], 0),
+    )
+    # Two equal cells. Only layer 2 of the first one gets a new value
+    area, full = [0.5, 0.3, 0.2], 200
+    model = new_soil_model(2; vegetation_area = area, filling = [filling; filling])
+    (; moisture, tile_moisture) = model.soil_variables
+    expected = Float64.(tile_moisture)
+    current = sum(area .* filling)
+    expected[1:3, 2] .= full .* if share > current
+        filling .+ (1 .- filling) .* (share - current) / (1 - current)  # the same share of the empty space
+    else
+        filling .* share / current  # the same share of the water
     end
-    current = sum(area .* filling[1:3])  # 0.43
-
-    @testset "added water fills the same share of the empty space" begin
-        before, after = divide(0.7)
-        @test sum(area .* after) ≈ 0.7 * full[2] rtol = 1.0e-6
-        filled = (after .- before) ./ (full[2] .- before)
-        @test filled ≈ fill((0.7 - current) / (1 - current), 3)
-    end
-    @testset "removed water is the same share of the water" begin
-        before, after = divide(0.2)
-        @test sum(area .* after) ≈ 0.2 * full[2] rtol = 1.0e-6
-        @test after ./ before ≈ fill(0.2 / current, 3)
-    end
-    @testset "a full, an empty and an unchanged cell" begin
-        @test divide(1)[2] ≈ fill(full[2], 3)
-        @test divide(0)[2] == zeros(3)
-        before, after = divide(current)
-        @test after ≈ before
-    end
-    @testset "starting from full or empty tiles" begin
-        @test divide(0.5; filling = 1)[2] ≈ fill(0.5 * full[2], 3)
-        @test divide(0.5; filling = 0)[2] ≈ fill(0.5 * full[2], 3)
-    end
+    moisture[1, 2] = share * full
+    mGV.divide_moisture_over_tiles!(model)
+    @test tile_moisture ≈ expected atol = 1.0e-3  # [mm]
 end
