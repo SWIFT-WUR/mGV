@@ -83,6 +83,49 @@ end
     @test isnothing(model.writer)
 end
 
+@testset "Soil moisture set through BMI" begin
+    # HYLA stores the soil water per tile, so values set per cell must reach the tiles, and
+    # values set per tile the cells
+    model = get_initialized_model(MEKONG_CFG)
+    for i in 1:10
+        BMI.update(model)
+    end
+    cell_name, tile_name = "soil__moisture_layer_3", "soil__moisture~tile_layer_3"
+    values_of(name) = Array(BMI.get_value_ptr(model, name))  # a copy
+    tile_cell = Array(model.tiles.cell)
+    area = values_of("land_tile__area_fraction")
+    "The sum over the tiles of each cell, weighted by their area."
+    cell_sum(tile_values) = [sum(area[t] * tile_values[t] for t in findall(==(i), tile_cell)) for i in 1:maximum(tile_cell)]
+    @test all(cell_sum(one.(area)) .≈ 1)
+
+    @testset "in some of the cells" begin
+        cells = [1, 100, 894]
+        others = setdiff(1:894, cells)
+        maximum_moisture = Array(model.soil_parameters.maximum_moisture)[:, 3]
+        before, tiles_before = values_of(cell_name), values_of(tile_name)
+        target = (before[cells] .+ maximum_moisture[cells]) ./ 2  # half of the empty space filled
+        BMI.set_value_at_indices(model, cell_name, cells, target)
+        @test values_of(cell_name)[cells] == target
+        @test cell_sum(values_of(tile_name))[cells] ≈ target
+        in_others = in(others).(tile_cell)
+        @test values_of(tile_name)[in_others] ≈ tiles_before[in_others]
+
+        # The next update starts from the new values: most of the added water is still there
+        BMI.update(model)
+        @test all(values_of(cell_name)[cells] .- before[cells] .> 0.5 .* (target .- before[cells]))
+    end
+
+    @testset "per tile" begin
+        # Less water in every second tile
+        target = values_of(tile_name) .* ifelse.(isodd.(eachindex(tile_cell)), 1.0f0, 0.8f0)
+        BMI.set_value(model, tile_name, target)
+        @test values_of(tile_name) == target
+        @test values_of(cell_name) ≈ cell_sum(target)
+    end
+
+    BMI.finalize(model)
+end
+
 @testset "Full BMI tests" begin
 
     model = get_initialized_model(MEKONG_CFG)

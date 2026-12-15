@@ -366,7 +366,7 @@ end
 end
 
 
-function update_transpiration!(model::Model)
+function update_transpiration!(model)
 
     (; air_temperature, vapor_pressure, shortwave_down) = model.forcing_variables
     (; potential_evaporation, aerodynamic_resistance) = model.surface_energy_variables
