@@ -134,7 +134,7 @@ function SoilVariables(grid_dims, soil_dims, ntiles)
     )
 end
 
-using .Constants: SVP_A, SVP_B, SVP_C, G, PA_PER_KPA, R_AIR, T_FREEZE, LAPSE_RATE, LAT_VAP, LAT_SUB, LAT_VAP_SLOPE, SVP_ICE_B, SVP_ICE_C
+using .Constants: SVP_A, SVP_B, SVP_C, PA_PER_KPA, G_COEFF, LAT_VAP, LAT_SUB, LAT_VAP_SLOPE, SVP_ICE_B, SVP_ICE_C
 
 """
     calculate_svp(air_temperature)
@@ -184,12 +184,12 @@ function calculate_svp_slope(air_temperature)
 end
 
 """
-Compute the atmospheric scale height [m] with lapse rate correction
+Psychrometric constant `gamma` [Pa/°C]: how much the vapour pressure of the air rises for each °C that
+evaporation cools it. From the air pressure at the surface [kPa] and the latent heat of vaporisation
+[J/kg]; `G_COEFF` is the specific heat of air divided by 0.622, the molecular weight of water over that of air.
 """
-function calculate_scale_height(air_temperature, elevation)
-    return (R_AIR / G) * (
-        (air_temperature + T_FREEZE) + 0.5f0 * elevation * LAPSE_RATE
-    )
+function calculate_gamma(surface_pressure, latent_heat)
+    return G_COEFF * surface_pressure * PA_PER_KPA / latent_heat
 end
 
 """

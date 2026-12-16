@@ -187,6 +187,12 @@ end
     @test minimum(abs.(mixed_up ./ expected.(1:2) .- 1)) > 0.1
 end
 
+@testset "The psychrometric constant follows the air pressure" begin
+    # 1013 / 0.622 * pressure [Pa] / latent heat, worked out by hand for 0 °C (2.501e6 J/kg):
+    # at sea level, and at about 5500 m where the pressure is half of that
+    @test mGV.calculate_gamma.([101.325f0, 50.0f0], 2.501f6) ≈ [65.981, 32.559] rtol = 2.0e-5
+end
+
 """
 Potential evaporation (mm/day) of one vegetated tile in one cell, from
 `potential_evaporation_kernel!`. Resistances in s/m, `lai` per tile area, radiation in W/m².
@@ -201,7 +207,6 @@ function tile_potential_evaporation(;
         [20.0f0],   # air temperature [°C]
         [95.0f0],   # surface pressure [kPa]
         [1.2f0],    # vapour pressure [kPa], below saturation at 20 °C
-        [500.0f0],  # elevation [m]
         [radiation], [ra], [rarc], [rmin], [lai], [coverage], [rad_atten],
         for_soil,
         Int32[1, 2],  # cell 1 has tile 1
@@ -223,7 +228,7 @@ end
     # Full leaves and plenty of rain: the leaves evaporate the whole step at the wet rate.
     # Counting rarc a second time, as ra / (ra + rarc), would give 0.55 of it.
     evap, wet_fraction = mGV.canopy_evap_physics(
-        1.0f0, 1.0f0, pe_rc, ra, rarc, 1000.0f0, lai, 20.0f0, 500.0f0, rmin
+        1.0f0, 1.0f0, pe_rc, ra, rarc, 1000.0f0, lai, 20.0f0, 95.0f0, rmin
     )
     @test wet_fraction == 1
     @test evap ≈ pe_wet rtol = 1.0e-6
@@ -254,5 +259,18 @@ end
         without_canopy = tile_potential_evaporation(; coverage = 0.0f0, rad_atten = 0.0f0)
         @test with_canopy == without_canopy
         @test with_canopy < tile_potential_evaporation(; rmin = 0.0f0)  # the canopy resistance counts
+    end
+
+    @testset "vegetation without leaves evaporates as bare soil" begin
+        soil = tile_potential_evaporation(; for_soil = true, coverage = 0.0f0)
+        # The smallest and largest architectural resistance of leafless plants in the Mekong data [s/m]
+        rarc = [2.0f0, 50.0f0]
+        without_leaves = [tile_potential_evaporation(; lai = 0.0f0, rarc = r) for r in rarc]
+        @test without_leaves ≈ [soil, soil] rtol = 1.0e-6
+        # The test is meaningful: with their own resistance, these plants would evaporate more
+        own_resistance = [tile_potential_evaporation(; rmin = 0.0f0, rarc = r) for r in rarc]
+        @test all(own_resistance .> 1.3 * soil)
+        # With leaves, the resistance of the plant does count
+        @test tile_potential_evaporation(; rarc = 2.0f0) > 1.3 * tile_potential_evaporation(; rarc = 50.0f0)
     end
 end
