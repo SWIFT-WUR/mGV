@@ -6,8 +6,9 @@ using mGV
 # conducts and stores heat, the temperature of the ground with and without snow, and the
 # temperatures of the soil layers. All inputs are made by hand; no input data is needed.
 #
-# The tests only use the model through `new_soil_cell` and `simulate_soil_day!`. If the
-# model changes how it stores the soil temperatures, only these two need to change.
+# The tests only use the model through `new_soil_cell` and `simulate_soil_day!`, except "Tiles do
+# not affect each other's temperature", which also sets and reads the values of single tiles. If
+# the model changes how it stores the soil temperatures, only these three need to change.
 #
 # The tolerances are 4 to 30 times the largest rounding error of the model (Float32) that was
 # measured for the cases of each test, and far below the effect of a wrong formula.
@@ -39,19 +40,22 @@ function new_soil_cell(;
     depth = per_layer(layer_depth)
 
     soil = mGV.SoilVariables(1, (1, 3), n_tiles)
-    soil.moisture .= per_layer(water_fraction) .* depth .* 1000  # [mm]
-    soil.ice_fraction .= ice_fraction
-    soil.node_temperature .= soil_temperature
+    soil.tile_moisture .= per_layer(water_fraction) .* depth .* 1000  # [mm]
+    soil.tile_ice .= per_layer(ice_fraction) .* depth .* 1000         # [mm]
+    soil.tile_node_temperature .= soil_temperature
 
     surface = mGV.SurfaceEnergyVariables(1, n_tiles)
-    surface.surface_temperature .= soil_temperature
-    surface.aerodynamic_resistance .= 100  # [s/m]
+    surface.tile_surface_temperature .= soil_temperature
+    surface.ground_aerodynamic_resistance .= 100  # [s/m]
+
+    vegetation_fraction = Float32.(vegetation_area[tiles.veg])
 
     return (;
         clock = (; dt = Second(Day(1))),
         tiles,
         soil_variables = soil,
         surface_energy_variables = surface,
+        canopy_variables = mGV.CanopyVariables((n_tiles,)),  # no evaporation
         soil_parameters = (;
             depth, column_depth = Float32[damping_depth],
             # Without organic matter, the mineral densities are those of the soil [kg/m³]
@@ -60,12 +64,11 @@ function new_soil_cell(;
             porosity = per_layer(0.4), quartz_content = per_layer(0.5),
         ),
         vegetation_parameters = (;
-            vegetation_fraction = Float32.(vegetation_area[tiles.veg]), albedo = per_tile(0.2),
+            vegetation_fraction, tile_fraction = vegetation_fraction .* Float32.(band_area[tiles.band]),
+            albedo = per_tile(0.2),
             canopy_coverage = per_tile(canopy_coverage), lai = per_tile(lai), radiation_attenuation = per_tile(0.5),
         ),
-        grid_parameters = (;
-            snow_band_area_fraction = Float32.(band_area), average_temperature = Float32[deep_temperature],
-        ),
+        grid_parameters = (; average_temperature = Float32[deep_temperature]),
         snow_variables = (;
             snow_water_equivalent = per_tile(swe),
             depth = per_tile(swe) ./ per_tile(snow_density) .* 1000,  # [mm]
@@ -79,7 +82,8 @@ function new_soil_cell(;
 end
 
 """
-Run the soil heat scheme for one day, without evaporation, and return the state of the soil:
+Run the soil heat scheme for one day, without evaporation, and return the state of the soil.
+Every tile has its own soil; the values are the means over the area of the cell:
 
   - `ground_temperature`, `lower_temperature`: at the ground surface and the bottom of layer 1 [°C]
   - `heat_flux`: heat going into the soil, positive downward [W/m²]
@@ -96,15 +100,19 @@ function simulate_soil_day!(model; air_temperature = 0, sunlight = 0, sky_radiat
     mGV.update_soil_volumetric_heat_capacity!(model)
     mGV.update_surface_temperature!(model)
     mGV.estimate_soil_layer_temperature!(model)
+    mGV.aggregate_soil_heat!(model)
 
     soil = model.soil_variables
+    # The model has no cell values of these two
+    cell_mean(tile_values) = vec(sum(model.vegetation_parameters.tile_fraction .* tile_values; dims = 1))
+    ground_temperature, lower_temperature = cell_mean(soil.tile_node_temperature)
     return (;
-        ground_temperature = soil.node_temperature[1, 1],
-        lower_temperature = soil.node_temperature[1, 2],
+        ground_temperature,
+        lower_temperature,
         heat_flux = model.surface_energy_variables.ground_heat_flux[1],
         layer_temperature = vec(soil.temperature[1, :]),
         conductivity = vec(soil.thermal_conductivity[1, :]),
-        heat_capacity = vec(soil.heat_capacity[1, :]),
+        heat_capacity = cell_mean(soil.tile_heat_capacity),
     )
 end
 
@@ -335,6 +343,56 @@ end
         @test thin_snow(0.9) == snow_free
         @test thin_snow(1.0) == snow_free
         @test abs(thin_snow(1.1).ground_temperature - snow_free.ground_temperature) > 0.1
+    end
+end
+
+@testset "Tiles do not affect each other's temperature" begin
+    # Three tiles together in one cell, and each alone in a cell: trees, low plants and bare soil,
+    # which also differ in their soil water, air resistance and evaporation
+    vegetation_area = [0.5, 0.3, 0.2]
+    tile_values = [
+        (; canopy_coverage = 0.8, lai = 4.0, water_fraction = 0.1, resistance = 30, soil_evaporation = 0.5, leaf_evaporation = 1.0, transpiration = 3),
+        (; canopy_coverage = 0.5, lai = 1.5, water_fraction = 0.2, resistance = 100, soil_evaporation = 1.0, leaf_evaporation = 0.5, transpiration = 1),
+        (; canopy_coverage = 0.0, lai = 0.0, water_fraction = 0.3, resistance = 200, soil_evaporation = 1.5, leaf_evaporation = 0.0, transpiration = 0),
+    ]
+
+    "A cell with a tile for each of `values`, which cover the shares `area` and have `swe` mm of snow."
+    function cell_with_tiles(values, area, swe)
+        model = new_soil_cell(;
+            vegetation_area = area, swe,
+            canopy_coverage = [v.canopy_coverage for v in values], lai = [v.lai for v in values],
+        )
+        for (t, v) in enumerate(values)
+            model.soil_variables.tile_moisture[t, :] .= v.water_fraction .* model.soil_parameters.depth[1, :] .* 1000
+            model.surface_energy_variables.ground_aerodynamic_resistance[t] = v.resistance  # [s/m]
+            # [mm/day]: from the soil per tile area, from the canopy per canopy area
+            model.soil_variables.tile_evaporation[t] = v.soil_evaporation
+            model.canopy_variables.canopy_evaporation[t] = v.leaf_evaporation
+            # The model stores the transpiration multiplied by the vegetation fraction
+            model.canopy_variables.transpiration[t] = v.transpiration * area[t]
+        end
+        return model
+    end
+
+    "A row per tile: surface and two soil temperatures, three layer temperatures [°C], and heat flux [W/m²]."
+    tile_heat((; soil_variables, surface_energy_variables)) = hcat(
+        surface_energy_variables.tile_surface_temperature, soil_variables.tile_node_temperature,
+        soil_variables.tile_temperature, surface_energy_variables.tile_ground_heat_flux,
+    )
+
+    @testset "snow on the tiles: $swe mm" for swe in ([0, 0, 0], [0, 100, 0], [50, 0, 200])
+        together = cell_with_tiles(tile_values, vegetation_area, swe)
+        alone = [cell_with_tiles(tile_values[t:t], [1], swe[t:t]) for t in 1:3]
+        differences = map(1:5) do day
+            for model in (together, alone...)
+                simulate_soil_day!(model; air_temperature = 5, sunlight = 150, sky_radiation = 300)
+            end
+            tile_heat(together) .- reduce(vcat, tile_heat.(alone))
+        end
+        # All values on all days. The CPU may round differently for another number of tiles
+        @test maximum(abs.(reduce(vcat, differences))) < 1.0e-4
+        # setup: the ground temperatures of the tiles do differ
+        @test minimum(diff(sort(together.soil_variables.tile_node_temperature[:, 1]))) > 1
     end
 end
 
