@@ -76,7 +76,7 @@ end
 
 
 struct SoilVariables{M <: AbstractVector, T <: AbstractArray}
-    # State
+    # State, per cell; `moisture` and the fluxes are sums over the tiles, weighted by `tile_fraction`
     moisture::T
     temperature::T
     node_temperature::T  # (ncells, 2): ground surface and bottom of layer 1 [°C]
@@ -89,17 +89,23 @@ struct SoilVariables{M <: AbstractVector, T <: AbstractArray}
     subsurface_runoff::M
     total_runoff::M
     interlayer_drainage::T
-    transpiration_uptake::T  # per soil layer, weighted by canopy coverage
 
     # Derived/intermediate
     thermal_conductivity::T
     heat_capacity::T
-    saturated_fraction::M
+
+    # The soil column of each tile, per tile area
+    tile_moisture::T
+    tile_evaporation::M
+    tile_infiltration::M
+    tile_surface_runoff::M
+    tile_subsurface_runoff::M
+    tile_interlayer_drainage::T
 end
 
 @adapt_structure SoilVariables
 
-function SoilVariables(grid_dims, soil_dims)
+function SoilVariables(grid_dims, soil_dims, ntiles)
     return SoilVariables(
         zeros(Float32, soil_dims),
         zeros(Float32, soil_dims),
@@ -113,8 +119,12 @@ function SoilVariables(grid_dims, soil_dims)
         zeros(Float32, (grid_dims[1], soil_dims[2] - 1)),
         zeros(Float32, soil_dims),
         zeros(Float32, soil_dims),
-        zeros(Float32, soil_dims),
-        zeros(Float32, grid_dims)
+        zeros(Float32, (ntiles, soil_dims[2])),
+        zeros(Float32, ntiles),
+        zeros(Float32, ntiles),
+        zeros(Float32, ntiles),
+        zeros(Float32, ntiles),
+        zeros(Float32, (ntiles, soil_dims[2] - 1))
     )
 end
 

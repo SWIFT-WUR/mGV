@@ -374,6 +374,7 @@ function BMI.set_value(model::Model, name::String, src)
     end
     mod_var = BMI.get_value_ptr(model, name)
     copyto!(mod_var, src)
+    sync_soil_moisture!(model, name)
     return nothing
 end
 
@@ -388,5 +389,6 @@ function BMI.set_value_at_indices(model::Model, name::String, inds::Vector{Int},
     end
     dest = BMI.get_value_ptr(model, name)
     dest[inds] = src
+    sync_soil_moisture!(model, name)
     return nothing
 end

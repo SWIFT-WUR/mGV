@@ -125,7 +125,7 @@ end
 ARNO soil evaporation scaling for the top soil layer.
 
 Returns whether the top layer is saturated, and the evaporation scaling factor
-beta. Both depend only on the grid cell, not on the tile.
+beta.
 """
 function arno_evaporation_beta(sm_top, sm_max_top, b_i)
     # 1. Calculate Max Infiltration
@@ -165,78 +165,84 @@ end
 @kernel inbounds = true function soil_evaporation_kernel!(
         soil_evap,
         @Const(soil_moisture), @Const(soil_moisture_max), @Const(residual_moisture),
-        @Const(potential_evaporation), @Const(b_infilt),
-        @Const(cv), @Const(coverage), @Const(AreaFract), @Const(snow_coverage),
-        @Const(cell_tiles), @Const(band)
+        @Const(potential_evaporation), @Const(b_infilt), @Const(coverage), @Const(snow_coverage),
+        @Const(cell)
     )
-    i = @index(Global, Linear)
+    t = @index(Global, Linear)
+    i = cell[t]
 
-    sm_top = soil_moisture[i, 1]
+    sm_top = soil_moisture[t, 1]
     is_saturated, beta_asp = arno_evaporation_beta(
         sm_top, soil_moisture_max[i, 1], b_infilt[i]
     )
     avail = max(sm_top - residual_moisture[i, 1], 0.0f0)
 
-    # Accumulate over Veg Types and Bands
-    acc = 0.0f0
-    for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
-        # Esoil = Esoil_pot * beta(sm) * (1-fcanopy) * Cv per tile.
-        # Apply the mathematically selected multiplier (beta_asp) directly
-        # unless full saturation naturally demands maximum potential evaporation.
-        pe = potential_evaporation[t]
-        esoil = is_saturated ? pe : pe * beta_asp
-        esoil = esoil * (1.0f0 - coverage[t]) * (cv[t] * AreaFract[band[t]])
-        # Snow seals the soil from the air
-        esoil *= 1.0f0 - snow_coverage[t]
+    # Per tile area: the potential rate, reduced by beta unless the top layer is saturated
+    pe = potential_evaporation[t]
+    esoil = is_saturated ? pe : pe * beta_asp
+    # Only from the part of the tile without canopy
+    esoil = esoil * (1.0f0 - coverage[t])
+    # Snow seals the soil from the air
+    esoil *= 1.0f0 - snow_coverage[t]
 
-        # Cap at Available Moisture
-        acc += clamp(esoil, 0.0f0, avail)
-    end
-    soil_evap[i] = acc
+    # Cap at Available Moisture
+    soil_evap[t] = clamp(esoil, 0.0f0, avail)
 end
 
 function calculate_soil_evaporation!(
         soil_evap,
         soil_moisture, soil_moisture_max, potential_evaporation,
-        b_infilt_gpu, cv_gpu, coverage_gpu, residual_moisture, AreaFract_gpu, snow_coverage, tiles::Tiles
+        b_infilt_gpu, coverage_gpu, residual_moisture, snow_coverage, tiles::Tiles
     )
     # pe passed in is Step 2 (snow-blended) PE which captures snow energy effects.
     soil_evaporation_kernel!(get_backend(soil_evap))(
         soil_evap,
         soil_moisture, soil_moisture_max, residual_moisture,
-        potential_evaporation, b_infilt_gpu,
-        cv_gpu, coverage_gpu, AreaFract_gpu, snow_coverage,
-        tiles.cell_tiles, tiles.band;
+        potential_evaporation, b_infilt_gpu, coverage_gpu, snow_coverage, tiles.cell;
         ndrange = size(soil_evap)
     )
     return nothing
 end
 
 
-"""
-Sum the per-layer transpiration over the tiles of each cell, weighted by canopy
-coverage. `transpiration_layers` only holds the top soil layers; the uptake
-from the layers below is zero.
-"""
-@kernel inbounds = true function layer_transpiration_kernel!(
-        transpiration_uptake, @Const(transpiration_layers), @Const(canopy_coverage),
-        @Const(cell_tiles)
+"""Set each cell to the sum of its tiles, weighted by the fraction of the cell they cover."""
+@kernel inbounds = true function tile_sum_kernel!(
+        cell_values, @Const(tile_values), @Const(tile_fraction), @Const(cell_tiles)
     )
-    i, l = @index(Global, NTuple)
-
-    acc = 0.0f0
-    if l <= size(transpiration_layers, 2)
+    i = @index(Global, Linear)
+    for l in axes(cell_values, 2)
+        acc = 0.0f0
         for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
-            acc += transpiration_layers[t, l] * canopy_coverage[t]
+            acc += tile_fraction[t] * tile_values[t, l]
         end
+        cell_values[i, l] = acc
     end
-    transpiration_uptake[i, l] = acc
+end
+
+"""Set the soil moisture and fluxes of the cells to the weighted sums of their tiles."""
+function aggregate_soil!(model)
+    soil = model.soil_variables
+    kernel! = tile_sum_kernel!(get_backend(soil.moisture))
+    for (cell_values, tile_values) in (
+            soil.moisture => soil.tile_moisture,
+            soil.evaporation => soil.tile_evaporation,
+            soil.infiltration => soil.tile_infiltration,
+            soil.surface_runoff => soil.tile_surface_runoff,
+            soil.subsurface_runoff => soil.tile_subsurface_runoff,
+            soil.interlayer_drainage => soil.tile_interlayer_drainage,
+        )
+        kernel!(
+            cell_values, tile_values, model.vegetation_parameters.tile_fraction, model.tiles.cell_tiles;
+            ndrange = size(cell_values, 1)
+        )
+    end
+    return nothing
 end
 
 function update_soil!(model)
     (;
-        moisture, evaporation, surface_runoff, subsurface_runoff,
-        saturated_fraction, infiltration, interlayer_drainage, transpiration_uptake,
+        tile_moisture, tile_evaporation, tile_surface_runoff, tile_subsurface_runoff,
+        tile_infiltration, tile_interlayer_drainage,
     ) = model.soil_variables
     (;
         nijssen_infilt_b, residual_moisture, maximum_moisture,
@@ -245,41 +251,87 @@ function update_soil!(model)
         moisture_depth_baseflow_transition, baseflow_curve_exp,
     ) = model.soil_parameters
     (; soil_potential_evaporation) = model.surface_energy_variables
-    (; vegetation_fraction, canopy_coverage) = model.vegetation_parameters
-    (; snow_band_area_fraction) = model.grid_parameters
+    (; canopy_coverage) = model.vegetation_parameters
     (; throughfall, transpiration_layers) = model.canopy_variables
     (; tiles) = model
     snow_coverage = model.snow_variables.coverage
+    # Water reaching the soil of each tile: rain and snowmelt, or the throughfall when snow is off
+    soil_influx = model.config.enable_snow ? model.snow_variables.soil_influx : throughfall
 
     calculate_soil_evaporation!(
-        evaporation, moisture, maximum_moisture, soil_potential_evaporation,  # Step 2 (snow-blended) PE
-        nijssen_infilt_b, vegetation_fraction, canopy_coverage, residual_moisture, snow_band_area_fraction,
-        snow_coverage, tiles
+        tile_evaporation, tile_moisture, maximum_moisture, soil_potential_evaporation,  # Step 2 (snow-blended) PE
+        nijssen_infilt_b, canopy_coverage, residual_moisture, snow_coverage, tiles
     )
 
     calculate_surface_runoff!(
-        surface_runoff, saturated_fraction,
-        throughfall, moisture,
-        maximum_moisture, nijssen_infilt_b, vegetation_fraction, snow_band_area_fraction,
-        tiles
-    )
-
-    calculate_infiltration!(
-        infiltration, throughfall, surface_runoff,
-        vegetation_fraction, snow_band_area_fraction, tiles
+        tile_surface_runoff, tile_infiltration,
+        soil_influx, tile_moisture,
+        maximum_moisture, nijssen_infilt_b, tiles
     )
 
     # Soil moisture update
-    layer_transpiration_kernel!(get_backend(transpiration_uptake))(
-        transpiration_uptake, transpiration_layers, canopy_coverage, tiles.cell_tiles;
-        ndrange = size(transpiration_uptake)
-    )
     solve_runoff_and_drainage!(
-        moisture, subsurface_runoff, surface_runoff, interlayer_drainage,
-        infiltration, evaporation, transpiration_uptake,
+        tile_moisture, tile_subsurface_runoff, tile_surface_runoff, tile_interlayer_drainage,
+        tile_infiltration, tile_evaporation, transpiration_layers,
         maximum_moisture, hydraulic_conductivity, residual_moisture, campbell_n,
         nijssen_nonlin_reservoir, nijssen_lin_reservoir,
-        moisture_depth_baseflow_transition, baseflow_curve_exp
+        moisture_depth_baseflow_transition, baseflow_curve_exp, tiles
+    )
+
+    aggregate_soil!(model)
+    return nothing
+end
+
+"""
+Pass a change in soil moisture that another model, such as MODFLOW, made to a cell on to the
+tiles of that cell.
+
+HYLA gives every tile (one vegetation type in one height band) its own soil column. Another
+model sees only the cell value (`moisture`): the tiles added up, weighted by their area. When
+it changes that value, this function changes the tiles so that they add up to the new value.
+Water added: every tile fills the same share of its empty space. Water removed: every tile
+loses the same share of its water. So no tile becomes fuller than full or emptier than empty.
+"""
+@kernel inbounds = true function divide_moisture_over_tiles_kernel!(
+        tile_moisture, @Const(moisture), @Const(maximum_moisture), @Const(tile_fraction),
+        @Const(cell_tiles)
+    )
+    i, layer = @index(Global, NTuple)
+    tiles = cell_tiles[i]:(cell_tiles[i + 1] - 1)
+    full = maximum_moisture[i, layer]
+    target = clamp(moisture[i, layer], 0.0f0, full)  # a value outside empty to full counts as that limit
+    current = 0.0f0  # water in the tiles, added up to the cell [mm]
+    for t in tiles
+        current += tile_fraction[t] * tile_moisture[t, layer]
+    end
+
+    if target > current  # water was added
+        kept = (full - target) / (full - current)  # share of its empty space that every tile keeps
+        for t in tiles
+            tile_moisture[t, layer] = full - kept * (full - tile_moisture[t, layer])
+        end
+    elseif target < current  # water was removed
+        kept = target / current  # share of its water that every tile keeps
+        for t in tiles
+            tile_moisture[t, layer] *= kept
+        end
+    end
+end
+
+"""
+    divide_moisture_over_tiles!(model)
+
+Call this after another model, such as a coupled groundwater model, has set the soil moisture
+per cell (`soil_variables.moisture`). Without this call that value is lost: at the end of every
+step HYLA sets each cell to the sum of its tiles, and the tiles never got the change.
+`BMI.set_value` and `BMI.set_value_at_indices` call it.
+"""
+function divide_moisture_over_tiles!(model)
+    (; tile_moisture, moisture) = model.soil_variables
+    divide_moisture_over_tiles_kernel!(get_backend(moisture))(
+        tile_moisture, moisture, model.soil_parameters.maximum_moisture,
+        model.vegetation_parameters.tile_fraction, model.tiles.cell_tiles;
+        ndrange = size(moisture)
     )
     return nothing
 end

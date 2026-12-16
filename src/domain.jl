@@ -75,8 +75,8 @@ vegetation type) combinations of a cell have no area, so only the ones that do a
   zero. Per-tile fields (and the vegetation parameters) are vectors over the tiles.
 
 Bands are ordered by cell, and tiles by cell, then band, then vegetation type. The tiles of
-a cell (or band) are therefore contiguous: `cell_tiles` and `band_tiles` hold the first tile
-of each cell (band), followed by `ntiles + 1`.
+a cell are therefore contiguous: `cell_tiles` holds the first tile of each cell, followed by
+`ntiles + 1`.
 """
 struct Tiles{V <: AbstractVector{Int32}}
     cell::V         # cell of each tile
@@ -85,7 +85,6 @@ struct Tiles{V <: AbstractVector{Int32}}
     band_cell::V    # cell of each active band
     band_number::V  # band of each active band in the input data, 1 to the number of bands
     cell_tiles::V   # the tiles of cell i are cell_tiles[i]:(cell_tiles[i + 1] - 1)
-    band_tiles::V   # the tiles of band j are band_tiles[j]:(band_tiles[j + 1] - 1)
     nveg::Int       # number of vegetation types; the last one is bare soil
 end
 
@@ -106,7 +105,7 @@ function Tiles(area_fraction::AbstractMatrix, vegetation_fraction::AbstractMatri
 
     cell, band, veg = Int32[], Int32[], Int32[]
     band_cell, band_number = Int32[], Int32[]
-    cell_tiles, band_tiles = Int32[1], Int32[1]
+    cell_tiles = Int32[1]
     for i in 1:n
         for b in 1:nb
             area_fraction[i, b] > 0 || continue
@@ -118,12 +117,11 @@ function Tiles(area_fraction::AbstractMatrix, vegetation_fraction::AbstractMatri
                 push!(band, length(band_cell))
                 push!(veg, v)
             end
-            push!(band_tiles, length(cell) + 1)
         end
         push!(cell_tiles, length(cell) + 1)
     end
 
-    tiles = Tiles(cell, band, veg, band_cell, band_number, cell_tiles, band_tiles, nveg)
+    tiles = Tiles(cell, band, veg, band_cell, band_number, cell_tiles, nveg)
     println("Tiles: $(ntiles(tiles)) tiles in $(nbands(tiles)) snow bands, of $(n * nb * nveg) possible")
     return tiles
 end

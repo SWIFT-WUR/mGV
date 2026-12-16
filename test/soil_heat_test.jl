@@ -38,7 +38,7 @@ function new_soil_cell(;
     per_layer(value) = value isa AbstractVector ? Float32.(permutedims(value)) : fill(Float32(value), 1, 3)
     depth = per_layer(layer_depth)
 
-    soil = mGV.SoilVariables(1, (1, 3))
+    soil = mGV.SoilVariables(1, (1, 3), n_tiles)
     soil.moisture .= per_layer(water_fraction) .* depth .* 1000  # [mm]
     soil.ice_fraction .= ice_fraction
     soil.node_temperature .= soil_temperature

@@ -193,7 +193,6 @@ end
         root_gpu,
         cv_gpu,
         f_n,
-        AreaFract,
         aerodynamic_resistance,
         architectural_resistance,
         minimum_resistance,
@@ -210,7 +209,6 @@ end
         overstory,
         snow_coverage, # per tile: snow cover fraction [-] from the previous step
         cell,
-        band,
         veg,
         nveg
     )
@@ -228,12 +226,12 @@ end
 
         # --- 1. SOIL STRESS (g1, g2) ---
         # Load Layer 1
-        W1 = soil_moisture[i, 1]
+        W1 = soil_moisture[t, 1]
         Wcr1 = soil_moisture_critical[i, 1]
         Wwp1 = wilting_point[i, 1]
 
         # Load Layer 2
-        W2 = soil_moisture[i, 2]
+        W2 = soil_moisture[t, 2]
         Wcr2 = soil_moisture_critical[i, 2]
         Wwp2 = wilting_point[i, 2]
 
@@ -243,7 +241,6 @@ end
 
         # --- 2. VEGETATION TYPE OF THE TILE ---
         k = veg[t]
-        b = band[t]
 
         # Load Root Fractions
         f1 = root_gpu[t, 1]
@@ -305,8 +302,8 @@ end
         buried_frac = buried_fraction(snow_coverage[t], overstory[t])
 
         # --- Transpiration Calculation ---
-        # Output aggregation in io_writer sums trans_val directly (no extra Cv weight).
-        trans_val = clamp(cv * dry_time_factor * demand * (ONE - buried_frac), ZERO, Inf32)
+        # Transpiration per canopy area
+        trans_val = clamp(dry_time_factor * demand * (ONE - buried_frac), ZERO, Inf32)
 
         # =========================================================
         # --- Layer Apportionment (E1, E2) without branching ---
@@ -359,16 +356,17 @@ end
         e2_val = ifelse(no_leaves, ZERO, e2_val)
 
         # --- WRITE OUTPUTS ---
-        transpiration_full[t] = trans_val
+        # Times the vegetation fraction; the cell sums multiply by the canopy coverage and the band area
+        transpiration_full[t] = cv * trans_val
 
-        # Layer distributed transpiration, weighted by the band area
-        transpiration_layers[t, 1] = e1_val * AreaFract[b]
-        transpiration_layers[t, 2] = e2_val * AreaFract[b]
+        # Uptake from the soil: per canopy area; `* canopy_coverage` converts to tile area
+        transpiration_layers[t, 1] = e1_val * canopy_coverage[t]
+        transpiration_layers[t, 2] = e2_val * canopy_coverage[t]
     end
 end
 
 
-function update_transpiration!(model::Model)
+function update_transpiration!(model)
 
     (; air_temperature, vapor_pressure, shortwave_down) = model.forcing_variables
     (; potential_evaporation, aerodynamic_resistance) = model.surface_energy_variables
@@ -382,11 +380,10 @@ function update_transpiration!(model::Model)
         transpiration_layers, wet_fraction,
     ) = model.canopy_variables
     (; root_fraction, vegetation_fraction, overstory) = model.vegetation_parameters
-    (; snow_band_area_fraction) = model.grid_parameters
     (; critical_moisture, wilting_point) = model.soil_parameters
     snow_coverage = model.snow_variables.coverage
     (; tiles) = model
-    soil_moisture = model.soil_variables.moisture
+    soil_moisture = model.soil_variables.tile_moisture
 
     # 1. Configuration
     kernel_launcher! = transpiration_kernel!(get_backend(transpiration))
@@ -404,7 +401,6 @@ function update_transpiration!(model::Model)
         root_fraction,
         vegetation_fraction,
         wet_fraction,
-        snow_band_area_fraction,
         aerodynamic_resistance,
         architectural_resistance,
         minimum_resistance,
@@ -421,7 +417,6 @@ function update_transpiration!(model::Model)
         overstory,
         snow_coverage,
         tiles.cell,
-        tiles.band,
         tiles.veg,
         tiles.nveg;
         ndrange = size(transpiration, 1)

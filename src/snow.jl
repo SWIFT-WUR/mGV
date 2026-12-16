@@ -26,11 +26,6 @@ struct SnowVariables{T <: AbstractVector, I <: AbstractVector, V <: AbstractVect
     stored_coverage::T           # stored coverage fraction
     max_snow_depth::T            # max depth for coverage (m)
 
-    # Per active snow band (aggregations across veg tiles, for soil input)
-    aggregated_melt::V
-    aggregated_rain::V
-    infiltration::V  # precipitation/melt reaching soil surface (old name: PPT)
-
     # Forcings
     band_air_temperature::V
     band_precipitation::V
@@ -40,7 +35,7 @@ end
 
 function SnowVariables(ntiles, nbands)
     snow_dims = (ntiles,)
-    band_dims = (nbands,)  # aggregations over vegetation tiles
+    band_dims = (nbands,)  # forcings per snow band
 
     return SnowVariables(
         zeros(Float32, snow_dims),
@@ -62,9 +57,6 @@ function SnowVariables(ntiles, nbands)
         zeros(Float32, snow_dims),
         zeros(Float32, snow_dims),
         zeros(Float32, snow_dims),
-        zeros(Float32, band_dims),
-        zeros(Float32, band_dims),
-        zeros(Float32, band_dims),
         zeros(Float32, band_dims),
         zeros(Float32, band_dims),
     )
@@ -688,56 +680,11 @@ function calculate_snow_dynamics!(
     return nothing
 end
 
-"""
-Aggregate the per-tile soil influx over vegetation tiles (weighted by the
-vegetation fraction) into the per-band melt and infiltration, and broadcast it
-back to every vegetation tile of the throughfall.
-"""
-@kernel inbounds = true function aggregate_soil_influx_kernel!(
-        aggregated_melt, infiltration, throughfall,
-        @Const(soil_influx), @Const(cv), @Const(band_tiles)
-    )
-    j = @index(Global, Linear)
-    tiles = band_tiles[j]:(band_tiles[j + 1] - 1)
-
-    acc = 0.0f0
-    for t in tiles
-        influx = soil_influx[t] * cv[t]
-        acc += ifelse(isnan(influx), 0.0f0, influx)
-    end
-
-    aggregated_melt[j] = acc
-    infiltration[j] = acc
-    for t in tiles
-        throughfall[t] = acc
-    end
-end
-
-"""Sum the throughfall over all tiles of the cell of each band."""
-@kernel inbounds = true function cell_throughfall_kernel!(
-        infiltration, @Const(throughfall), @Const(band_cell), @Const(cell_tiles)
-    )
-    j = @index(Global, Linear)
-    i = band_cell[j]
-
-    acc = 0.0f0
-    for t in cell_tiles[i]:(cell_tiles[i + 1] - 1)
-        acc += throughfall[t]
-    end
-    infiltration[j] = acc
-end
-
 function update_snow!(model)
-    (; infiltration) = model.snow_variables
     (; throughfall) = model.canopy_variables
     (; tiles) = model
 
     if !model.config.enable_snow
-        # no snow routine, update infiltration (ppt)
-        cell_throughfall_kernel!(get_backend(infiltration))(
-            infiltration, throughfall, tiles.band_cell, tiles.cell_tiles;
-            ndrange = size(infiltration)
-        )
         return nothing
     end
 
@@ -747,7 +694,7 @@ function update_snow!(model)
         coverage, melt, soil_influx, sublimation, last_snow, cold_content, pack_cold_content,
         melting_flag, store, depth_distribution_slope,
         stored_swe, stored_coverage, max_snow_depth,
-        band_air_temperature, aggregated_melt,
+        band_air_temperature,
     ) = model.snow_variables
     (;
         shortwave_down, longwave_down, surface_pressure,
@@ -781,15 +728,6 @@ function update_snow!(model)
         shortwave_down, longwave_down, surface_pressure, vapor_pressure, wind_speed,
         snow_band_area_fraction, vegetation_fraction, annual_precipitation,
         doy, latitude, tiles, model.vegetation_parameters
-    )
-
-    # Total per-band soil influx: pack drainage + rain on bare ground.
-    # Also broadcast back to the per-tile throughfall for downstream soil/runoff modules
-    # (they expect throughfall[b,v] = same water input for all veg tiles)
-    aggregate_soil_influx_kernel!(get_backend(infiltration))(
-        aggregated_melt, infiltration, throughfall,
-        soil_influx, vegetation_fraction, tiles.band_tiles;
-        ndrange = size(infiltration)
     )
     return nothing
 end
