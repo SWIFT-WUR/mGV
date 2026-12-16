@@ -387,7 +387,9 @@ end
                     architectural_resistance[t]
             ) / ra
         else
-            # Bare soil (last vegetation class) and vegetation without leaves: the surface is soil
+            # Bare soil (last vegetation class) and vegetation without leaves: the surface is soil.
+            # The canopy evaporation and the transpiration undo this denominator with the resistances
+            # of the plant, so they would not match here, but both are zero without leaves
             resistance_ratio = SOIL_ARCHITECTURAL_RESISTANCE / ra  # both in s/m
         end
 

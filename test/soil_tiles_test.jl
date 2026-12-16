@@ -60,9 +60,10 @@ function new_soil_model(
             root_fraction = repeat(Float32[0.4 0.6], n_tiles), albedo = per_tile(0.2),
             minimum_resistance = per_tile(100), architectural_resistance = per_tile(25), radiation_limit = per_tile(50),
         ),
-        grid_parameters = (; snow_band_area_fraction = band_fraction, elevation = per_cell(500)),
+        grid_parameters = (; snow_band_area_fraction = band_fraction),
         forcing_variables = (;
             air_temperature = per_cell(20), vapor_pressure = per_cell(1.2), shortwave_down = per_cell(250),
+            surface_pressure = per_cell(95.6),  # [kPa], at about 500 m
         ),
     )
     model.surface_energy_variables.aerodynamic_resistance .= 30  # [s/m]
