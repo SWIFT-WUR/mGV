@@ -171,7 +171,7 @@ function Model(config_file::AbstractString; backend = "auto")
         @views soil_variables.temperature[:, layer] .=
             grid_parameters.average_temperature
     end
-    soil_variables.node_temperature .= grid_parameters.average_temperature
+    soil_variables.tile_node_temperature .= view(grid_parameters.average_temperature, tiles.cell)
 
     writer = isempty(selected_outputs) ? nothing :
         start_io_service(config, grid_parameters, domain, year(clock.time), clock.dt, selected_outputs)
@@ -200,8 +200,8 @@ end
 @timeit_all to function update!(model::Model)
     # Initialize surface temperature on first timestep
     if model.clock.iteration == 0
-        model.surface_energy_variables.surface_temperature .=
-            model.forcing_variables.air_temperature
+        model.surface_energy_variables.tile_surface_temperature .=
+            view(model.forcing_variables.air_temperature, model.tiles.cell)
     end
 
     # Energy balance and atmospheric calculations
@@ -238,10 +238,11 @@ end
         update_surface_temperature!(model)
         update_aerodynamic_resistance!(model)
         # The first solve also updated the soil temperatures; set them back
-        model.soil_variables.node_temperature .= model.grid_parameters.average_temperature
+        model.soil_variables.tile_node_temperature .= view(model.grid_parameters.average_temperature, model.tiles.cell)
     end
     update_surface_temperature!(model)
     estimate_soil_layer_temperature!(model)
+    aggregate_soil_heat!(model)
 
     update_net_radiation_post_closure!(model)
 

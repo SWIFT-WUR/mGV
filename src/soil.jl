@@ -337,15 +337,17 @@ function divide_moisture_over_tiles!(model)
 end
 
 @kernel inbounds = true function soil_conductivity_kernel!(
-        moist, ice_frac, depth, soil_dens_min, bulk_dens_min, quartz, ORGANIC_FRAC, porosity, kappa
+        moist, ice, depth, soil_dens_min, bulk_dens_min, quartz, ORGANIC_FRAC, porosity, kappa, cell
     )
     (; KW, KI, KS_ORG, KDRY_ORG, MM_IN_M) = Constants
 
-    I = @index(Global)
+    t, l = @index(Global, NTuple)
+    I = CartesianIndex(cell[t], l)
 
     # 1. Total and unfrozen water as volume fractions (moisture is in mm, liquid plus ice)
-    water_fraction = moist[I] / (depth[I] * MM_IN_M)
-    Wu = water_fraction - ice_frac[I]
+    water_fraction = moist[t, l] / (depth[I] * MM_IN_M)
+    ice_fraction = ice[t, l] / (depth[I] * MM_IN_M)
+    Wu = water_fraction - ice_fraction
 
     # 2. Dry conductivity (Kdry)
     # Formula: (0.135*bulk + 64.7) / (soil_dens - 0.947*bulk)
@@ -385,8 +387,8 @@ end
     # 7. Final Kappa Calculation
     # If moist > 0, interpolate. Else Kdry.
     term_moist = (Ksat - Kdry) * Ke + Kdry
-    kappa[I] = ifelse(
-        moist[I] > 0.0f0,
+    kappa[t, l] = ifelse(
+        moist[t, l] > 0.0f0,
         max(term_moist, Kdry),
         Kdry
     )
@@ -395,21 +397,22 @@ end
 function update_soil_conductivity!(model)
     (; ORGANIC_FRAC) = Constants
     (; minimum_particle_density, minimum_bulk_density, quartz_content, porosity, depth) = model.soil_parameters
-    (; thermal_conductivity, moisture, ice_fraction) = model.soil_variables
+    (; tile_thermal_conductivity, tile_moisture, tile_ice) = model.soil_variables
 
-    kernel = soil_conductivity_kernel!(get_backend(moisture))
+    kernel = soil_conductivity_kernel!(get_backend(tile_moisture))
 
     kernel(
-        moisture,
-        ice_fraction,
+        tile_moisture,
+        tile_ice,
         depth,
         minimum_particle_density,
         minimum_bulk_density,
         quartz_content,
         ORGANIC_FRAC,
         porosity,
-        thermal_conductivity,
-        ndrange = size(moisture)
+        tile_thermal_conductivity,
+        model.tiles.cell,
+        ndrange = size(tile_moisture)
     )
     return nothing
 
@@ -418,55 +421,94 @@ end
 
 
 """
-Update the soil's volumetric heat capacity based on new soil moisture and ice fraction values.
+Volumetric heat capacity of the soil of every tile [J/(m³ K)]: the sum of its solids, water, ice and air.
 """
+@kernel inbounds = true function soil_heat_capacity_kernel!(
+        heat_capacity, @Const(moisture), @Const(ice),
+        @Const(bulk_density), @Const(particle_density), @Const(depth), @Const(cell)
+    )
+    (; MM_IN_M, ORGANIC_FRAC) = Constants
+    t, l = @index(Global, NTuple)
+    i = cell[t]
+
+    # Volume fractions; the moisture (mm) is liquid water plus ice
+    solid_fraction = bulk_density[i, l] / particle_density[i, l]
+    water_fraction = moisture[t, l] / (depth[i, l] * MM_IN_M)
+    ice_fraction = ice[t, l] / (depth[i, l] * MM_IN_M)
+
+    # The solids are mineral matter (share 1 - ORGANIC_FRAC) and organic matter (share ORGANIC_FRAC)
+    # Constant values are volumetric heat capacities in J/m^3/K
+    heat_capacity[t, l] = (
+        2.0f6 * solid_fraction * (1.0f0 - ORGANIC_FRAC) +
+            2.7f6 * solid_fraction * ORGANIC_FRAC +
+            4.2f6 * (water_fraction - ice_fraction) +
+            1.9f6 * ice_fraction +
+            1.3f3 * (1.0f0 - (solid_fraction + water_fraction))
+    )
+end
+
 function update_soil_volumetric_heat_capacity!(model)
     (; bulk_density, particle_density, depth) = model.soil_parameters
-    (; heat_capacity, moisture, ice_fraction) = model.soil_variables
-    (; MM_IN_M, ORGANIC_FRAC) = Constants
-
-    @. begin
-        # Calculate Cs
-        # (1.0 - ORGANIC_FRAC) splits the soil_fract into mineral/organic components
-        # Constant values are volumetric heat capacities in J/m^3/K
-        # moisture (mm) is liquid water plus ice, ice_fraction is a volume fraction
-
-        heat_capacity = (
-            2.0f6 * (bulk_density / particle_density) * (1.0f0 - ORGANIC_FRAC) +
-                2.7f6 * (bulk_density / particle_density) * ORGANIC_FRAC +
-                4.2f6 * (moisture / (depth * MM_IN_M) - ice_fraction) +
-                1.9f6 * ice_fraction +
-                1.3f3 * (1.0f0 - ((bulk_density / particle_density) + moisture / (depth * MM_IN_M)))
-        )
-    end
-
+    (; tile_heat_capacity, tile_moisture, tile_ice) = model.soil_variables
+    soil_heat_capacity_kernel!(get_backend(tile_moisture))(
+        tile_heat_capacity, tile_moisture, tile_ice, bulk_density, particle_density, depth, model.tiles.cell;
+        ndrange = size(tile_moisture)
+    )
     return nothing
 end
 
 
 """
-Soil layer temperatures from the two soil temperatures (ground surface and bottom of layer 1). Layer 1
+Soil layer temperatures of the tiles from their two soil temperatures (surface and bottom of layer 1). Layer 1
 gets their mean. Below it the temperature decays to the deep temperature (`average_temperature`) over
 the damping depth (`column_depth`); layers 2 and 3 get the mean of that curve over their depth.
 """
+@kernel inbounds = true function soil_layer_temperature_kernel!(
+        temperature, @Const(node_temperature),
+        @Const(depth), @Const(column_depth), @Const(average_temperature), @Const(cell)
+    )
+    t = @index(Global, Linear)
+    i = cell[t]
+
+    T_ground, T_lower = node_temperature[t, 1], node_temperature[t, 2]
+    T_deep = average_temperature[i]
+    damping_depth = column_depth[i]
+    D_L2, D_L3 = depth[i, 2], depth[i, 3]
+
+    temperature[t, 1] = 0.5f0 * (T_ground + T_lower)
+    temperature[t, 2] = T_deep - (damping_depth / D_L2) * (T_lower - T_deep) * (exp(-D_L2 / damping_depth) - 1.0f0)
+    temperature[t, 3] = T_deep - (damping_depth / D_L3) * (T_lower - T_deep) * (exp(-(D_L2 + D_L3) / damping_depth) - exp(-D_L2 / damping_depth))
+end
+
 function estimate_soil_layer_temperature!(model)
-    (; temperature, node_temperature) = model.soil_variables
+    (; tile_temperature, tile_node_temperature) = model.soil_variables
     (; depth, column_depth) = model.soil_parameters
     (; average_temperature) = model.grid_parameters
+    soil_layer_temperature_kernel!(get_backend(tile_temperature))(
+        tile_temperature, tile_node_temperature, depth, column_depth, average_temperature, model.tiles.cell;
+        ndrange = size(tile_temperature, 1)
+    )
+    return nothing
+end
 
-    T_L1 = @view temperature[:, 1]
-    T_L2 = @view temperature[:, 2]
-    T_L3 = @view temperature[:, 3]
-
-    T_ground = @view node_temperature[:, 1]
-    T_lower = @view node_temperature[:, 2]
-
-    D_L2 = @view depth[:, 2]
-    D_L3 = @view depth[:, 3]
-
-    @. T_L1 = 0.5f0 * (T_ground + T_lower)
-    @. T_L2 = average_temperature - (column_depth / D_L2) * (T_lower - average_temperature) * (exp(-D_L2 / column_depth) - 1.0f0)
-    @. T_L3 = average_temperature - (column_depth / D_L3) * (T_lower - average_temperature) * (exp(-(D_L2 + D_L3) / column_depth) - exp(-D_L2 / column_depth))
-
+"""
+Set the surface temperature, ground heat flux, soil temperature and thermal conductivity of the
+cells to the weighted sums of their tiles.
+"""
+function aggregate_soil_heat!(model)
+    soil = model.soil_variables
+    surface = model.surface_energy_variables
+    kernel! = tile_sum_kernel!(get_backend(soil.temperature))
+    for (cell_values, tile_values) in (
+            surface.surface_temperature => surface.tile_surface_temperature,
+            surface.ground_heat_flux => surface.tile_ground_heat_flux,
+            soil.temperature => soil.tile_temperature,
+            soil.thermal_conductivity => soil.tile_thermal_conductivity,
+        )
+        kernel!(
+            cell_values, tile_values, model.vegetation_parameters.tile_fraction, model.tiles.cell_tiles;
+            ndrange = size(cell_values, 1)
+        )
+    end
     return nothing
 end

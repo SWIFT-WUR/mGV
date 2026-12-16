@@ -1,20 +1,20 @@
 """Surface energy variables per cell (`M`), and per tile (`T`, see `Tiles`)."""
 struct SurfaceEnergyVariables{M <: AbstractVector, T <: AbstractVector}
     # State
-    surface_temperature::M
+    surface_temperature::M       # area-mean of `tile_surface_temperature`, for BMI only [°C]
+    tile_surface_temperature::T  # of the ground surface of the tile, from its energy balance without snow [°C]
 
     # Fluxes
     net_radiation::T
     potential_evaporation::T
     soil_potential_evaporation::T
     total_evapotranspiration::M
-    snow_sublimation::M
-    ground_heat_flux::M
+    ground_heat_flux::M          # area-mean of `tile_ground_heat_flux`, for output and BMI [W/m²]
+    tile_ground_heat_flux::T     # into the ground of the tile: conduction plus storage in layer 1 [W/m²]
 
     # Derived/intermediate
-    aerodynamic_resistance::T
-    mean_albedo::M                       # tile-weighted albedo
-    effective_aerodynamic_resistance::M  # tile-weighted (inverse-sum) resistance
+    aerodynamic_resistance::T         # between the vegetation (the soil on the bare tile) and the air: potential evaporation, transpiration, snow on the branches [s/m]
+    ground_aerodynamic_resistance::T  # between the ground and the air: its sensible heat and the soil evaporation [s/m]
 
     # Errors
     energy_error::M
@@ -29,12 +29,12 @@ function SurfaceEnergyVariables(grid_dims, tile_dims)
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, tile_dims),
-        zeros(Float32, grid_dims),
-        zeros(Float32, grid_dims),
-        zeros(Float32, grid_dims),
         zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
+        zeros(Float32, tile_dims),
+        zeros(Float32, tile_dims),
+        zeros(Float32, tile_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims)
     )
@@ -76,10 +76,9 @@ end
 
 
 struct SoilVariables{M <: AbstractVector, T <: AbstractArray}
-    # State, per cell; `moisture` and the fluxes are sums over the tiles, weighted by `tile_fraction`
+    # State, per cell; `moisture`, `temperature` and the fluxes are sums over the tiles, weighted by `tile_fraction`
     moisture::T
     temperature::T
-    node_temperature::T  # (ncells, 2): ground surface and bottom of layer 1 [°C]
     ice_fraction::T
 
     # Fluxes
@@ -92,10 +91,14 @@ struct SoilVariables{M <: AbstractVector, T <: AbstractArray}
 
     # Derived/intermediate
     thermal_conductivity::T
-    heat_capacity::T
 
     # The soil column of each tile, per tile area
     tile_moisture::T
+    tile_temperature::T           # of the three soil layers [°C]
+    tile_node_temperature::T      # (ntiles, 2): ground surface and bottom of layer 1 [°C]
+    tile_ice::T                   # frozen part of `tile_moisture` [mm]; zero without frozen soil
+    tile_thermal_conductivity::T  # [W/(m K)]
+    tile_heat_capacity::T         # volumetric [J/(m³ K)]
     tile_evaporation::M
     tile_infiltration::M
     tile_surface_runoff::M
@@ -109,7 +112,6 @@ function SoilVariables(grid_dims, soil_dims, ntiles)
     return SoilVariables(
         zeros(Float32, soil_dims),
         zeros(Float32, soil_dims),
-        zeros(Float32, (grid_dims[1], 2)),
         zeros(Float32, soil_dims),
         zeros(Float32, grid_dims),
         zeros(Float32, grid_dims),
@@ -118,7 +120,11 @@ function SoilVariables(grid_dims, soil_dims, ntiles)
         zeros(Float32, grid_dims),
         zeros(Float32, (grid_dims[1], soil_dims[2] - 1)),
         zeros(Float32, soil_dims),
-        zeros(Float32, soil_dims),
+        zeros(Float32, (ntiles, soil_dims[2])),
+        zeros(Float32, (ntiles, soil_dims[2])),
+        zeros(Float32, (ntiles, 2)),
+        zeros(Float32, (ntiles, soil_dims[2])),
+        zeros(Float32, (ntiles, soil_dims[2])),
         zeros(Float32, (ntiles, soil_dims[2])),
         zeros(Float32, ntiles),
         zeros(Float32, ntiles),

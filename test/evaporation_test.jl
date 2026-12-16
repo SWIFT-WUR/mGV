@@ -4,7 +4,8 @@ using KernelAbstractions
 
 # Evaporation over forest (#159): the aerodynamic resistance of tall vegetation, the
 # evaporation of water on the leaves, and the potential evaporation of the soil between
-# the plants. All inputs are made by hand; no model or input data is needed.
+# the plants. Also the aerodynamic resistance of the ground (#172). All inputs are made by
+# hand; no model or input data is needed.
 
 """
 Aerodynamic resistance (s/m) of the overstory, `Ra[1]` in VIC's `CalcAerodynamic.c`,
@@ -43,34 +44,147 @@ end
         mGV.overstory_resistance(2.46f0, 13.4f0, n, 1.0f0) / 4 rtol = 1.0e-6
 end
 
-@testset "Only tall vegetation gets the overstory resistance (kernel)" begin
-    # One cell, two tiles with the same roughness and displacement height:
-    #   1: tall vegetation (overstory), 2: low vegetation
-    z0 = fill(2.46f0, 2)
-    d = fill(13.4f0, 2)
-    overstory = [1.0f0, 0.0f0]
-    n = fill(0.5f0, 2)
+"""
+The largest relative error of the elements of `values`. Unlike `≈` on arrays, an error in a small
+element counts as much as one in a large element.
+"""
+largest_error(values, expected) = maximum(abs.(values ./ expected .- 1))
+
+"""
+Aerodynamic resistance (s/m) between the ground and the air, `Ra_used[0]` in VIC's
+`func_surf_energy_bal.c`, written out separately from mGV in VIC's names and in Float64. The
+share `fcanopy` of the ground is under the vegetation, the rest is soil with roughness `rough`.
+
+mGV differs from VIC on purpose in two ways, and the reference follows mGV there:
+  - the displacement height is 0.67 of the vegetation height, where `CalcAerodynamic.c` has 0.63
+  - the wind is measured 10 m above the canopy over all tall vegetation, where VIC does this
+    only for a displacement height of 10 m or more
+The soil has no displacement height; in VIC it is 0.67 / 0.123 times its roughness (5 mm).
+"""
+function vic_ground_resistance(Z0, d, overstory, rough, fcanopy, TSurf, Tair, wind)
+    # CalcAerodynamic.c: wind at 2 m, and resistance in neutral air
+    function calc_aerodynamic(Z0, d, ref_height, wind)
+        wind_2m = wind * log((2 + Z0) / Z0) / log((ref_height - d) / Z0)
+        Z = 2 + (1 / 0.67 - 1) * d
+        resistance = log(Z / Z0) * log(Z / (0.1 * Z0)) / 0.4^2 / wind
+        return wind_2m, resistance
+    end
+
+    # StabilityCorrection.c
+    function stability_correction(Z, d, Wind, Z0)
+        TMean = (TSurf + Tair) / 2 + 273.15
+        Ri = 9.81 * (Tair - TSurf) * (Z - d) / (TMean * Wind^2)
+        RiLimit = (Tair + 273.15) / (TMean * (log((Z - d) / Z0) + 5))
+        Ri = min(Ri, RiLimit)
+        return Ri > 0 ? (1 - Ri / 0.2)^2 : sqrt(1 - 16 * max(Ri, -0.5))
+    end
+
+    # Under the vegetation; for trees the stability is that of the 2 m above the soil
+    ref_height = overstory ? d + 10 + Z0 : 10
+    U, Ra = calc_aerodynamic(Z0, d, ref_height, wind)
+    Ra_veg = Ra / (overstory ? stability_correction(2, 0, U, rough) : stability_correction(ref_height, d, U, Z0))
+
+    # The soil in the gaps, with the wind that the vegetation slowed down
+    U_bare, Ra_bare = calc_aerodynamic(rough, 0, 10, U)
+    Ra_bare /= stability_correction(10, 0, U_bare, rough)
+
+    return 1 / (fcanopy / Ra_veg + (1 - fcanopy) / Ra_bare)
+end
+
+@testset "Aerodynamic resistance of the ground matches VIC" begin
+    soil_roughness = 0.001f0
+    tair = 15.0f0
+    # The roughness length and displacement height of vegetation in the input data [m]
+    @testset "$name" for (name, z0, d, is_tall) in (
+            ("bare soil", soil_roughness, 0.0f0, false),
+            ("grass", 0.0615f0, 0.335f0, false),
+            ("crops", 0.246f0, 1.34f0, false),
+            ("shrubs", 0.615f0, 3.35f0, false),
+            ("larch", 1.845f0, 10.05f0, true),
+            ("forest", 3.69f0, 20.1f0, true),
+        )
+        # Colder ground (stable air), equal temperatures (neutral) and warmer ground (unstable),
+        # up to where the Richardson number reaches its limits
+        cases = [
+            (coverage, tair + warmer, tair, wind)
+                for coverage in (0.0f0, 0.3f0, 0.7f0, 1.0f0),
+                warmer in (-20, -5, -1, 0, 1, 5, 20),
+                wind in (0.1f0, 1.0f0, 3.0f0, 10.0f0)
+        ]
+        resistance = [mGV.ground_resistance(z0, d, is_tall, soil_roughness, case...) for case in cases]
+        expected = [
+            vic_ground_resistance(Float64(z0), Float64(d), is_tall, Float64(soil_roughness), Float64.(case)...)
+                for case in cases
+        ]
+        # The largest rounding error of these cases is 3.8e-7
+        @test largest_error(resistance, expected) < 5.0e-6
+    end
+
+    # A fixed value, in case the reference above and the model change together
+    @test mGV.ground_resistance(0.246f0, 1.34f0, false, soil_roughness, 1.0f0, 10.0f0, tair, 3.0f0) ≈
+        137.61 rtol = 1.0e-3
+end
+
+@testset "Canopy cover and the resistance of the ground" begin
+    # Crops, with the ground 5 °C colder than the air
+    crops(coverage; soil_roughness = 0.001f0) =
+        mGV.ground_resistance(0.246f0, 1.34f0, false, soil_roughness, coverage, 10.0f0, 15.0f0, 3.0f0)
+    no_cover, full_cover = crops(0.0f0), crops(1.0f0)
+    @test no_cover > 4 * full_cover  # setup: the two differ, so a wrong average would show
+
+    # Without gaps in the canopy, the roughness of the soil does not matter
+    @test crops(1.0f0; soil_roughness = 0.01f0) == full_cover
+    @test !(crops(0.5f0; soil_roughness = 0.01f0) ≈ crops(0.5f0))
+
+    # The conductances (1 / resistance) are averaged, not the resistances
+    coverage = [0.25f0, 0.5f0, 0.75f0]
+    conductance = coverage ./ full_cover .+ (1 .- coverage) ./ no_cover
+    @test largest_error(1 ./ crops.(coverage), conductance) < 1.0e-6
+end
+
+@testset "Every tile gets its own aerodynamic resistances (kernel)" begin
+    # One cell, three tiles; the first two have the same roughness and displacement height:
+    #   1: tall vegetation (overstory), 2: low vegetation, 3: bare soil
+    z0 = [0.615f0, 0.615f0, 0.0f0]
+    d = [3.35f0, 3.35f0, 0.0f0]
+    overstory = [1.0f0, 0.0f0, 0.0f0]
+    n = fill(0.5f0, 3)
     bare_roughness = [0.01f0]
-    tsurf = [15.0f0]
+    tsurf = [15.0f0, 10.0f0, 13.0f0]  # per tile
     tair = [12.0f0]
     wind = [3.0f0]
-    cell = Int32[1, 1]
-    veg = Int32[1, 2]
-    nveg = 3  # neither tile is bare soil
+    cell = Int32[1, 1, 1]
+    veg = Int32[1, 2, 3]
+    nveg = 3  # the last vegetation type is bare soil
 
-    ra = zeros(Float32, 2)
+    coverage = [0.7f0, 0.4f0, 0.0f0]  # only used by the ground resistance
+    ra = zeros(Float32, 3)
+    ground_ra = zeros(Float32, 3)
     mGV.aerodynamic_resistance_kernel!(CPU())(
-        ra, z0, d, bare_roughness, overstory, n, tsurf, tair, wind, cell, veg, nveg; ndrange = 2
+        ra, ground_ra, z0, d, bare_roughness, overstory, n, coverage, tsurf, tair, wind, cell, veg, nveg; ndrange = 3
     )
 
     @test ra[1] ≈ mGV.overstory_resistance(z0[1], d[1], n[1], wind[1]) rtol = 1.0e-6
     # The log law with stability correction, with the floors and bounds of the kernel
     (; WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR) = mGV.Constants
     @test ra[2] ≈ mGV.aerodynamic_kernel(
-        z0[2], d[2], tsurf[1], tair[1], wind[1], WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
+        z0[2], d[2], tsurf[2], tair[1], wind[1], WIND_HEIGHT, VON_KARMAN, G, T_FREEZE, RI_CR,
         1.0f-3, 1.0f-2, 0.1f0, 9.901f-5, 1.0f0, 1.0f5
     ) rtol = 1.0e-6
     @test !(ra[1] ≈ ra[2])  # the test is meaningful: the two formulas differ here
+
+    # The ground: the bare soil tile has the roughness of the soil
+    ground_z0 = [z0[1], z0[2], bare_roughness[1]]
+    expected(t; is_tall = t == 1, coverage = coverage[t], tsurf = tsurf[t]) = mGV.ground_resistance(
+        ground_z0[t], d[t], is_tall, bare_roughness[1], coverage, tsurf, tair[1], wind[1]
+    )
+    @test largest_error(ground_ra, expected.(1:3)) < 1.0e-6
+    # The test is meaningful: one value of the other tile already gives another resistance
+    mixed_up = [
+        expected(1; is_tall = false) expected(1; coverage = coverage[2]) expected(1; tsurf = tsurf[2])
+        expected(2; is_tall = true) expected(2; coverage = coverage[1]) expected(2; tsurf = tsurf[1])
+    ]
+    @test minimum(abs.(mixed_up ./ expected.(1:2) .- 1)) > 0.1
 end
 
 """

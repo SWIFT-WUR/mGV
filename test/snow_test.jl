@@ -54,7 +54,7 @@ function new_snowpacks(
             throughfall = zero_numbers(), snow_storage = zero_numbers(), water_storage = zero_numbers(),
             canopy_sublimation = zero_numbers(), maximum_water_storage = zero_numbers(),
         ),
-        surface_energy_variables = (; aerodynamic_resistance = zero_numbers(), surface_temperature = zero_numbers()),
+        surface_energy_variables = (; aerodynamic_resistance = zero_numbers(), tile_surface_temperature = zero_numbers()),
         forcing_variables = mGV.ForcingVariables(
             precipitation = zero_numbers(), air_temperature = zero_numbers(),
             wind_speed = zero_numbers(), vapor_pressure = zero_numbers(),
@@ -524,9 +524,7 @@ end
     share = [0.5 * 0.25, 0.5 * 0.25, 0.5 * 0.75, 0.5 * 0.75]  # each tile's share of the cell
     model = (;
         tiles,
-        surface_energy_variables = (;
-            total_evapotranspiration = zeros(Float32, 1), snow_sublimation = zeros(Float32, 1),
-        ),
+        surface_energy_variables = (; total_evapotranspiration = zeros(Float32, 1)),
         soil_variables = (; evaporation = zeros(Float32, 1)),
         canopy_variables = (;
             transpiration = zeros(Float32, 4), canopy_evaporation = zeros(Float32, 4),
@@ -536,13 +534,12 @@ end
         vegetation_parameters = (; vegetation_fraction = fill(0.5f0, 4), canopy_coverage = ones(Float32, 4)),
         grid_parameters = (; snow_band_area_fraction = Float32[0.25, 0.75]),
     )
-    (; total_evapotranspiration, snow_sublimation) = model.surface_energy_variables
+    (; total_evapotranspiration) = model.surface_energy_variables
     @test sum(share) == 1
 
     # The same sublimation on every tile is the cell's sublimation: the shares add up to 1
     model.snow_variables.sublimation .= 2
     mGV.update_total_evapotranspiration!(model)
-    @test snow_sublimation[1] == 2
     @test total_evapotranspiration[1] == 2
 
     # With the other evaporation, sublimation on one tile raises the total by exactly that
@@ -556,7 +553,6 @@ end
     for sublimation in (2, -2)  # vapour leaving the snow, frost
         model.snow_variables.sublimation .= [0, 0, sublimation, 0]
         mGV.update_total_evapotranspiration!(model)
-        @test snow_sublimation[1] == sublimation * share[3]
         @test total_evapotranspiration[1] == total_without_sublimation + sublimation * share[3]
     end
 end
